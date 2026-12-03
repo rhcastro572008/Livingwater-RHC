@@ -12,6 +12,8 @@ npm test             # API smoke test against a running server: node test/smoke.
 
 Settings (environment variables): `PORT`, `DB_PATH` (SQLite file, default `data/livingwater.db`), `ADMIN_PASSWORD` (first run only), `SESSION_SECRET` (set this in production so sign-ins survive restarts), `COOKIE_SECURE=1` behind HTTPS. A `Dockerfile` is included; mount `/data` to keep the database.
 
+**Test copy in the browser:** `node scripts/build-preview.js` writes `dist/preview.html`, a single page that runs the same server code in the browser (SQLite via sql.js) with sample data saved in that browser only. Good for trying screens; not for real records.
+
 Stack: Node 22, Express 5, SQLite (better-sqlite3), plain HTML/JS front end with no build step. Works on phones.
 
 ## What each department gets (v1)

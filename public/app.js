@@ -17,6 +17,14 @@ async function api(path, opts = {}) {
 }
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2200); }
 const fail = e => toast('⚠ ' + e.message);
+// Two-tap confirm inside the page (browser confirm() dialogs are not available everywhere).
+function confirmTap(btn, action, prompt = 'Tap again to delete') {
+  btn.onclick = async () => {
+    if (btn.dataset.armed) { delete btn.dataset.armed; await action(); return; }
+    const old = btn.textContent; btn.dataset.armed = '1'; btn.textContent = prompt;
+    setTimeout(() => { if (btn.isConnected && btn.dataset.armed) { delete btn.dataset.armed; btn.textContent = old; } }, 3000);
+  };
+}
 
 async function lookup(ent, force) {
   if (!lookups[ent] || force) lookups[ent] = await api('/api/lookup/' + ent);
@@ -191,10 +199,9 @@ async function openForm(entKey, record, { onSaved, preset = {} } = {}) {
   const dlg = $('#modal');
   dlg.showModal();
   const del = $('#delBtn', form);
-  if (del) del.onclick = async () => {
-    if (!confirm('Delete this record? This cannot be undone.')) return;
+  if (del) confirmTap(del, async () => {
     try { await api(`/api/e/${entKey}/${record.id}`, { method: 'DELETE' }); dlg.close(); toast('Deleted'); lookups[entKey] = null; onSaved && onSaved(); } catch (e) { fail(e); }
-  };
+  });
   const save = $('#saveBtn', form);
   if (save) save.onclick = async ev => {
     if (!form.reportValidity()) return;
@@ -307,7 +314,7 @@ async function viewSheet(v, id) {
       <a class="btn" href="#/production/sheets">← All sheets</a>
       <div class="spacer"></div>
       ${w ? '<button class="btn" id="editHead">Edit header</button>' : ''}
-      <button class="btn" onclick="window.print()">Print</button>
+      <button class="btn print-btn" onclick="window.print()">Print</button>
     </div>
     <p>Rider <b>${esc(S.run.rider)}</b> · ${esc(S.run.date)} · Status <span class="pill">${esc(S.run.status)}</span> · Checked by ${esc(S.run.checked_by || '—')}</p>
     ${S.run.notes ? `<p class="muted">${esc(S.run.notes)}</p>` : ''}</div>
@@ -374,7 +381,7 @@ async function viewSheet(v, id) {
       await put(body); reload();
     });
     const del = tr.querySelector('[data-del]');
-    if (del) del.onclick = async () => { if (confirm('Remove this delivery line?')) { await api('/api/e/delivery_lines/' + lid, { method: 'DELETE' }).catch(fail); reload(); } };
+    if (del) confirmTap(del, async () => { await api('/api/e/delivery_lines/' + lid, { method: 'DELETE' }).catch(fail); reload(); }, 'Remove?');
   });
   v.querySelectorAll('[data-d]').forEach(el => el.onchange = async () => {
     const count = {};
