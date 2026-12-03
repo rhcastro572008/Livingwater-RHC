@@ -84,7 +84,7 @@ function navItems() {
       { href: '#/hr/commissions', label: 'Agent Commissions', show: META.user.role !== 'staff' || ['hr', 'accounting', 'production'].some(d => META.user.departments.split(',').includes(d)) }]],
     ['Executives', [E('goals')]],
     ['Product Development', [E('product_projects')]],
-    ['IT', [E('assets'), E('tickets')]],
+    ['IT', [{ href: '#/it/assistant', label: 'Ask Claude', show: META.user.role !== 'rider' }, E('ai_prompts'), E('assets'), E('tickets')]],
     ['Security', [
       E('incidents'),
       { href: '#/security/users', label: 'Users & Access', show: META.canManageUsers },
@@ -122,6 +122,7 @@ async function route() {
     if (parts[0] === 'accounting' && parts[1] === 'remittance') return await viewRemittance(v);
     if (parts[0] === 'accounting' && parts[1] === 'balances') return await viewBalances(v);
     if (parts[0] === 'procurement' && parts[1] === 'payables') return await viewPayables(v);
+    if (parts[0] === 'it' && parts[1] === 'assistant') return await viewAssistant(v);
     if (parts[0] === 'production' && parts[1] === 'uploads') return await viewUploads(v);
     if (parts[0] === 'hr' && parts[1] === 'pay') return await viewPay(v);
     if (parts[0] === 'hr' && parts[1] === 'loans') return await viewLoans(v);
@@ -557,18 +558,28 @@ async function showUpload(id) {
   $('#modalForm').innerHTML = `<h3>${esc(u.kind)} · ${esc(u.date)}${u.rider_id ? ' · ' + esc(labelOf('employees', u.rider_id)) : ''}</h3>
     ${isImg ? `<img src="${u.data}" alt="${esc(u.kind)}" style="width:100%;border-radius:8px">` : u.mime === 'application/pdf' ? `<iframe src="${u.data}" title="PDF" style="width:100%;height:70vh;border:0"></iframe>` : '<p class="muted">This browser cannot preview HEIC photos. The file is saved; open it on an iPhone or Mac, or upload a JPG instead.</p>'}
     <p class="muted">${esc(u.filename || '')} · uploaded by ${esc(u.uploaded_by_name || '?')} · ${esc(u.created_at)} UTC${u.notes ? ' · ' + esc(u.notes) : ''}</p>
-    <div class="actions">${META.user.role === 'admin' || u.uploaded_by === META.user.id ? '<button class="btn danger" type="button" id="delUp">Delete</button>' : ''}<div class="spacer"></div><button class="btn" value="cancel">Close</button></div>`;
+    ${u.status === 'Cancelled' ? `<p><span class="pill bad">Cancelled</span> ${esc(u.cancel_reason || '')} <span class="muted">· by ${esc(u.cancelled_by_name || '?')} · ${esc(u.cancelled_at || '')} UTC</span></p>` : ''}
+    ${u.status !== 'Cancelled' && (META.user.role === 'admin' || u.uploaded_by === META.user.id) ? `<div class="toolbar"><label style="flex:1">Why cancel this upload?<input id="cancelWhy" placeholder="e.g. wrong date, blurry, wrong rider"></label><button class="btn danger" type="button" id="cancelUp">Cancel upload</button></div>` : ''}
+    <p class="error" id="upErr"></p>
+    <div class="actions">${META.user.role === 'admin' && u.status === 'Cancelled' ? '<button class="btn" type="button" id="restoreUp">Undo cancel</button>' : ''}${META.user.role === 'admin' ? '<button class="btn danger" type="button" id="delUp">Delete for good</button>' : ''}<div class="spacer"></div><button class="btn" value="cancel">Close</button></div>`;
   $('#modal').showModal();
   return new Promise(resolve => {
     const d = $('#delUp');
     if (d) confirmTap(d, async () => { await api('/api/uploads/' + id, { method: 'DELETE' }).catch(fail); $('#modal').close(); toast('Deleted'); resolve(true); });
+    const c = $('#cancelUp');
+    if (c) c.onclick = async () => {
+      try { await api(`/api/uploads/${id}/cancel`, { method: 'POST', body: { reason: $('#cancelWhy').value } }); $('#modal').close(); toast('Upload cancelled. You can upload the right one now.'); resolve(true); }
+      catch (e) { $('#upErr').textContent = e.message; }
+    };
+    const rs = $('#restoreUp');
+    if (rs) rs.onclick = async () => { await api(`/api/uploads/${id}/restore`, { method: 'POST' }).catch(fail); $('#modal').close(); toast('Cancel undone'); resolve(true); };
     $('#modal').addEventListener('close', () => resolve(false), { once: true });
   });
 }
 async function thumbs(root, list, onChange) {
-  root.innerHTML = list.length ? list.map(u => `<button type="button" class="thumb" data-up="${u.id}" title="${esc(u.filename || '')}">
+  root.innerHTML = list.length ? list.map(u => `<button type="button" class="thumb ${u.status === 'Cancelled' ? 'cancelled' : ''}" data-up="${u.id}" title="${esc(u.status === 'Cancelled' ? 'Cancelled: ' + (u.cancel_reason || '') : u.filename || '')}">
       <span class="thumb-img" id="th${u.id}">${/^image/.test(u.mime) ? '' : esc((u.mime.split('/')[1] || 'file').toUpperCase())}</span>
-      <span class="thumb-cap">${esc(u.kind)} · ${esc(u.date)}${u.rider ? ' · ' + esc(u.rider) : ''}</span></button>`).join('') : '<p class="muted">No uploads yet.</p>';
+      <span class="thumb-cap">${u.status === 'Cancelled' ? '<b class="bad">Cancelled</b> · ' : ''}${esc(u.kind)} · ${esc(u.date)}${u.rider ? ' · ' + esc(u.rider) : ''}</span></button>`).join('') : '<p class="muted">No uploads yet.</p>';
   root.querySelectorAll('[data-up]').forEach(b => b.onclick = async () => { if (await showUpload(+b.dataset.up)) onChange(); });
   for (const u of list.filter(x => /^image\/(jpeg|png|webp|gif)/.test(x.mime)).slice(0, 24)) {
     api('/api/uploads/' + u.id).then(full => { const el = $('#th' + u.id, root); if (el) el.style.backgroundImage = `url("${full.data}")`; }).catch(() => {});
@@ -614,7 +625,7 @@ async function viewUploads(v, from = shiftDate(today(), -6), to = today()) {
         <label>Notes<input name="notes" id="upNotes" placeholder="Optional"></label>
         <button class="btn primary">Upload</button><span class="muted" id="upMsg"></span>
       </div>
-      <p class="muted">Photos are shrunk before upload so they load fast on mobile data. Admin and the office can then type the sheet into the Daily Delivery Sheet.</p>
+      <p class="muted">Uploaded the wrong photo? Tap it below and choose Cancel upload, then upload the right one. Photos are shrunk before upload so they load fast on mobile data. Admin and the office can then type the sheet into the Daily Delivery Sheet.</p>
     </form>` : ''}
     <div class="card">${rangeBar(from, to)}</div>
     <div class="card"><h3>${META.canSeeAllUploads ? 'All uploads' : 'My uploads'}</h3><div class="thumbs" id="tl"></div></div>`;
@@ -635,6 +646,56 @@ async function viewUploads(v, from = shiftDate(today(), -6), to = today()) {
       await api('/api/uploads', { method: 'POST', body: { kind: f.kind.value, date: f.date.value, rider_id: f.rider_id.value, run_id, filename: file.name, notes: f.notes.value, data } });
       toast('Uploaded'); viewUploads(v, from, to).catch(fail);
     } catch (err) { $('#upMsg', v).textContent = err.message; }
+  };
+}
+
+// ---------- IT: Ask Claude ----------
+async function viewAssistant(v) {
+  title('Ask Claude');
+  const [prompts, logRes] = await Promise.all([api('/api/e/ai_prompts?active=1'), api('/api/assistant/log')]);
+  const isBoss = ['admin', 'executive'].includes(META.user.role);
+  const usable = prompts.filter(p => p.who_can_use !== 'Admin & executives' || isBoss);
+  const cats = [...new Set(usable.map(p => p.category || 'Other'))];
+  const ctxOpts = META.entities.ai_prompts.fields.find(f => f.name === 'context').options;
+  v.innerHTML = `${logRes.connected ? '' : '<div class="card"><b class="warn">Claude is not connected on this server yet.</b> <span class="muted">An admin sets ANTHROPIC_API_KEY on the server, then this page answers.</span></div>'}
+    <div class="grid-2">
+      <div class="card"><h3>Saved prompts</h3>
+        ${cats.map(c => `<p class="muted" style="margin:8px 0 4px">${esc(c)}</p><div class="toolbar">${usable.filter(p => (p.category || 'Other') === c).map(p => `<button class="btn sm" type="button" data-p="${p.id}">${esc(p.title)}</button>`).join('')}</div>`).join('') || '<p class="muted">No saved prompts yet.</p>'}
+        ${META.entities.ai_prompts.canCreate ? '<p class="muted" style="margin-top:12px">IT manages these in Claude Prompt Library.</p>' : ''}
+      </div>
+      <form class="card" id="askF" style="display:grid;gap:10px">
+        <h3>Ask</h3>
+        <label>Question<textarea id="askQ" name="q" rows="6" required placeholder="e.g. Which rider was short most often this week?"></textarea></label>
+        <label>Data to give Claude<select id="askCtx" name="ctx">${ctxOpts.map(o => `<option>${esc(o)}</option>`).join('')}</select></label>
+        <div class="toolbar"><button class="btn primary" id="askBtn">Ask Claude</button><span class="muted" id="askMsg"></span></div>
+        <p class="muted">Claude only sees the data you choose here, and only data your account can already open. Every question is logged.</p>
+      </form>
+    </div>
+    <div class="card"><h3>Answer</h3><div id="askOut" class="muted" style="white-space:pre-wrap">Pick a saved prompt or type a question.</div></div>
+    <div class="card"><h3>${logRes.all ? 'Usage log (everyone)' : 'My recent questions'}</h3><div id="askLog"></div></div>`;
+  let promptId = null;
+  const f = $('#askF', v);
+  v.querySelectorAll('[data-p]').forEach(b => b.onclick = () => {
+    const p = usable.find(x => x.id === +b.dataset.p);
+    promptId = p.id; f.q.value = p.prompt; f.ctx.value = p.context || 'None';
+    v.querySelectorAll('[data-p]').forEach(x => x.classList.toggle('primary', x === b));
+  });
+  f.q.oninput = () => { if (promptId && f.q.value !== usable.find(x => x.id === promptId)?.prompt) { promptId = null; v.querySelectorAll('[data-p]').forEach(x => x.classList.remove('primary')); } };
+  const renderLog = rows => {
+    $('#askLog', v).innerHTML = table([{ label: 'When (UTC)', key: 'at' }, ...(logRes.all ? [{ label: 'User', key: 'username' }] : []), { label: 'Prompt', get: r => r.prompt_title || 'Typed question' },
+      { label: 'Data', key: 'context' }, { label: 'Result', html: r => r.ok ? '<span class="pill">Answered</span>' : '<span class="pill bad">Failed</span>' }], rows, { onClick: true });
+    wireRows($('#askLog', v), rows, r => { $('#askOut', v).textContent = `Q: ${r.question}\n\n${r.answer}`; $('#askOut', v).classList.remove('muted'); });
+  };
+  renderLog(logRes.rows);
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const out = $('#askOut', v); $('#askBtn', v).disabled = true; $('#askMsg', v).textContent = 'Asking Claude…';
+    try {
+      const r = await api('/api/assistant/ask', { method: 'POST', body: { prompt_id: promptId, question: f.q.value, context: f.ctx.value } });
+      out.textContent = r.answer; out.classList.remove('muted');
+    } catch (err) { out.textContent = err.message; out.classList.add('muted'); }
+    $('#askBtn', v).disabled = false; $('#askMsg', v).textContent = '';
+    renderLog((await api('/api/assistant/log')).rows);
   };
 }
 

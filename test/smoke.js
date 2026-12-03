@@ -66,6 +66,13 @@ function client() {
   assert.equal((await rider('/api/uploads')).data.length, 1);
   assert.equal((await admin('/api/uploads')).data.length, 2);
   assert.equal((await rider('/api/e/delivery_runs')).status, 403);
+  const myUp = (await rider('/api/uploads')).data[0];
+  assert.equal((await rider(`/api/uploads/${myUp.id}/cancel`, 'POST', {})).status, 400);
+  assert.equal((await rider(`/api/uploads/${myUp.id}/cancel`, 'POST', { reason: 'Wrong date' })).status, 200);
+  assert.equal((await rider('/api/uploads')).data[0].status, 'Cancelled');
+  assert.equal((await rider(`/api/uploads/${myUp.id}`, 'DELETE')).status, 403);
+  assert.equal((await rider(`/api/uploads/${myUp.id}/restore`, 'POST')).status, 403);
+  assert.equal((await admin(`/api/uploads/${myUp.id}/restore`, 'POST')).status, 200);
   assert.equal((await prod('/api/e/purchase_orders')).status, 403);
   assert.equal((await prod('/api/e/tickets', 'POST', { date: '2026-12-02', title: 'Freezer noisy' })).status, 200);
   // HR: loans, incentives, pay summary
@@ -79,6 +86,15 @@ function client() {
   const paySum = (await admin('/api/reports/pay-summary?from=2026-12-01&to=2026-12-03')).data.rows.find(r => r.name === 'Ram');
   assert.equal(paySum.basic, 750); assert.equal(paySum.incentives, 200); assert.equal(paySum.loan_deduction, 500); assert.equal(paySum.net, 450); assert.equal(paySum.loan_balance, 2500);
   assert.equal((await prod('/api/reports/pay-summary')).status, 403);
+  // Ask Claude: riders blocked, no API key -> clear 503, logged; admin-only prompt blocked for staff
+  assert.equal((await rider('/api/assistant/ask', 'POST', { question: 'hi' })).status, 403);
+  const prompts = (await admin('/api/e/ai_prompts')).data;
+  assert.ok(prompts.length >= 6);
+  const ask = await prod('/api/assistant/ask', 'POST', { prompt_id: prompts.find(p => p.context === 'Delivery sheets (last 7 days)').id, question: 'Who is short?' });
+  assert.ok([503, 200].includes(ask.status), 'ask status ' + ask.status);
+  assert.equal((await prod('/api/assistant/ask', 'POST', { prompt_id: prompts.find(p => p.who_can_use === 'Admin & executives').id, question: 'x' })).status, 403);
+  assert.equal((await prod('/api/assistant/ask', 'POST', { question: 'x', context: 'Supplier payables' })).status, 403);
+  assert.ok((await admin('/api/assistant/log')).data.rows.length >= 1);
   const audit = (await admin('/api/audit')).data;
   assert.ok(audit.some(a => a.action === 'create' && a.entity === 'delivery_lines'));
   console.log('All smoke checks passed');

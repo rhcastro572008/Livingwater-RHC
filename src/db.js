@@ -32,8 +32,17 @@ function migrate() {
       filename TEXT, mime TEXT, size INTEGER,
       data TEXT NOT NULL,                       -- data: URL (images are shrunk in the browser first)
       notes TEXT,
+      status TEXT NOT NULL DEFAULT 'Active',    -- Active | Cancelled
+      cancel_reason TEXT, cancelled_by_name TEXT, cancelled_at TEXT,
       uploaded_by INTEGER, uploaded_by_name TEXT,
       created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS assistant_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      at TEXT DEFAULT (datetime('now')),
+      user_id INTEGER, username TEXT,
+      prompt_id INTEGER, prompt_title TEXT, context TEXT,
+      question TEXT, answer TEXT, ok INTEGER
     );
     CREATE TABLE IF NOT EXISTS audit_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -42,6 +51,11 @@ function migrate() {
       action TEXT, entity TEXT, record_id INTEGER, detail TEXT
     );
   `);
+  // columns added after the first release
+  const upCols = new Set(db.prepare('PRAGMA table_info(uploads)').all().map(r => r.name));
+  for (const [c, t] of [['status', "TEXT NOT NULL DEFAULT 'Active'"], ['cancel_reason', 'TEXT'], ['cancelled_by_name', 'TEXT'], ['cancelled_at', 'TEXT']]) {
+    if (!upCols.has(c)) db.exec(`ALTER TABLE uploads ADD COLUMN ${c} ${t}`);
+  }
   for (const [key, ent] of Object.entries(ENTITIES)) {
     const cols = ent.fields.map(f => {
       let c = `"${f.name}" ${SQL_TYPE[f.type] || 'TEXT'}`;
@@ -77,6 +91,19 @@ function seed() {
       ['Water ₱30', 'Water', 'container', 30, 6],
       ['Ice sack ₱180', 'Ice', 'sack', 180, 20],
       ['Ice sack ₱170', 'Ice', 'sack', 170, 20],
+    ].forEach(p => ins.run(...p));
+  }
+  if (db.prepare('SELECT COUNT(*) n FROM ai_prompts').get().n === 0) {
+    const ins = db.prepare('INSERT INTO ai_prompts (title, category, context, who_can_use, prompt, active) VALUES (?,?,?,?,?,1)');
+    [
+      ['Check rider cash shortages', 'Accounting', 'Delivery sheets (last 7 days)', 'Everyone except riders', 'Look at these delivery sheets. List every sheet that is short or over, by rider and date, and point out any rider who is short more than once. End with what the office should check first.'],
+      ['Weekly sales summary for the owner', 'Executives', 'Sales (last 7 days)', 'Admin & executives', 'Write a short weekly sales summary for the owner of a water refilling and ice business: total sales, best and slowest day, top rider, water vs ice, and one suggestion. Use pesos.'],
+      ['Who to follow up for unpaid balances', 'Accounting', 'Who owes us', 'Everyone except riders', 'From this list of customer balances and unpaid deliveries, rank who to follow up first and draft a polite Taglish text message reminder I can send each of them.'],
+      ['Containers to collect', 'Production', 'Container balances', 'Everyone except riders', 'These customers still have our containers. Group them by block so a rider can collect them in one trip, and flag anyone holding 3 or more.'],
+      ['Ice orders still pending', 'Production', 'Ice orders (today)', 'Everyone except riders', "Summarize today's ice orders by rider, list which are still pending or unpaid, and suggest how to split the remaining deliveries."],
+      ['Draft a promo post', 'Marketing', 'None', 'Everyone except riders', 'Write a short Facebook post in Taglish for Livingwater announcing a promo: buy 10 water refills, get 1 free this week. Friendly, with 3 hashtags.'],
+      ['Explain payroll for an employee', 'HR', 'Pay summary (last 15 days)', 'Admin & executives', 'Using this pay summary, write a plain explanation for each employee of how their pay was computed (days, rate, commission, incentives, loan deduction) that HR can read to them.'],
+      ['Supplier bills due', 'Procurement', 'Supplier payables', 'Admin & executives', 'List the supplier balances that are unpaid, which are overdue or due within 7 days, and suggest a payment order.'],
     ].forEach(p => ins.run(...p));
   }
   if (db.prepare('SELECT COUNT(*) n FROM employees').get().n === 0) {

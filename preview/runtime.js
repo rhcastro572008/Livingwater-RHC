@@ -218,6 +218,13 @@
     const status = document.getElementById('previewStatus');
     try {
       SQL = await window.initSqlJs();
+      // Ask Claude in the test copy uses Claude through the page itself (no API key needed).
+      globalThis.__askClaude = async (system, user) => {
+        const sample = window.claude?.use ? await window.claude.use('sample') : null;
+        if (!sample) { const e = new Error('Ask Claude works when this page is opened on claude.ai.'); e.status = 503; throw e; }
+        try { return (await sample(system + '\n\n---\n\n' + user, { cache: false })).text; }
+        catch (err) { const e = new Error(err?.code === 'not_granted' ? 'Claude access was not allowed for this page.' : 'Claude could not answer: ' + (err?.message || err?.code)); e.status = 502; throw e; }
+      };
       const fresh = !store.get(STORE_KEY);
       makeRequire()('./server');
       if (fresh) { if (status) status.textContent = 'Loading sample data…'; await seedSamples(); }

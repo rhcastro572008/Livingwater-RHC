@@ -372,6 +372,20 @@ const ENTITIES = {
     list: ['date', 'title', 'asset_id', 'priority', 'status'],
   },
 
+  ai_prompts: {
+    label: 'Claude Prompt Library', dept: 'it', shared: true,
+    fields: [
+      { name: 'title', label: 'Title', type: 'text', required: true },
+      { name: 'category', label: 'Department', type: 'select', options: ['Production', 'Sales', 'Accounting', 'HR', 'Marketing', 'Procurement', 'IT', 'Executives', 'Other'] },
+      { name: 'context', label: 'Data to give Claude', type: 'select', options: ['None', 'Sales (last 7 days)', 'Delivery sheets (last 7 days)', 'Ice orders (today)', 'Container balances', 'Who owes us', 'Pay summary (last 15 days)', 'Supplier payables'], default: 'None' },
+      { name: 'who_can_use', label: 'Who can use it', type: 'select', options: ['Everyone except riders', 'Admin & executives'], default: 'Everyone except riders' },
+      { name: 'prompt', label: 'Prompt', type: 'textarea', required: true },
+      { name: 'active', label: 'Active', type: 'bool', default: 1 },
+    ],
+    display: 'title',
+    list: ['title', 'category', 'context', 'who_can_use', 'active'],
+  },
+
   // ---------- Security ----------
   incidents: {
     label: 'Security Incidents', dept: 'security',

@@ -10,7 +10,7 @@ npm start            # http://localhost:3000, sign in as admin / livingwater, th
 npm test             # API smoke test against a running server: node test/smoke.js http://localhost:3000
 ```
 
-Settings (environment variables): `PORT`, `DB_PATH` (SQLite file, default `data/livingwater.db`), `ADMIN_PASSWORD` (first run only), `SESSION_SECRET` (set this in production so sign-ins survive restarts), `COOKIE_SECURE=1` behind HTTPS. A `Dockerfile` is included; mount `/data` to keep the database.
+Settings (environment variables): `ANTHROPIC_API_KEY` (turns on Ask Claude; optional `CLAUDE_MODEL`, default `claude-sonnet-5-5`), `PORT`, `DB_PATH` (SQLite file, default `data/livingwater.db`), `ADMIN_PASSWORD` (first run only), `SESSION_SECRET` (set this in production so sign-ins survive restarts), `COOKIE_SECURE=1` behind HTTPS. A `Dockerfile` is included; mount `/data` to keep the database.
 
 **Test copy in the browser:** `node scripts/build-preview.js` writes `dist/preview.html`, a single page that runs the same server code in the browser (SQLite via sql.js) with sample data saved in that browser only. Good for trying screens; not for real records.
 
@@ -20,7 +20,7 @@ Stack: Node 22, Express 5, SQLite (better-sqlite3), plain HTML/JS front end with
 
 | Department | Screens |
 |---|---|
-| **Production** | Sheet & Whiteboard Uploads (riders and admin take a photo of the paper sheet or ice whiteboard, or upload a PDF; also on each sheet and on the Ice Board), Daily Delivery Sheets (digital version of the paper sheet: Blk, Lot, Qty, DEL, BWD, RET, paid, notes, plus bill-by-bill cash count and over/short), Ice Board (orders per rider for a day, like the whiteboard), Ice Orders, Container Balances (borrowed minus returned per customer), Production Log & QC (qty, TDS, pH, filter changes) |
+| **Production** | Sheet & Whiteboard Uploads (a wrong upload can be cancelled with a reason by the uploader or admin and stays on record; riders and admin take a photo of the paper sheet or ice whiteboard, or upload a PDF; also on each sheet and on the Ice Board), Daily Delivery Sheets (digital version of the paper sheet: Blk, Lot, Qty, DEL, BWD, RET, paid, notes, plus bill-by-bill cash count and over/short), Ice Board (orders per rider for a day, like the whiteboard), Ice Orders, Container Balances (borrowed minus returned per customer), Production Log & QC (qty, TDS, pH, filter changes) |
 | **Sales** | Sales Report (by day, rider, product, channel), Walk-in / Counter Sales, Customers, Products & Prices |
 | **Marketing** | Campaigns & Promos, Leads (stage pipeline) |
 | **Accounting** | Rider Remittances (every sheet's collected, cash, G.C., expenses, over/short), Expenses, Customer Credit (utang ledger), Who Owes Us |
@@ -28,7 +28,7 @@ Stack: Node 22, Express 5, SQLite (better-sqlite3), plain HTML/JS front end with
 | **HR** | Employees (riders seeded: Mike, Khurtz, Ram, Mark, Jonar), Attendance, Payroll, Pay Summary (days × rate + commission + incentives − loan deductions), Incentives & Other Income, Employee Loans & Cash Advances, Loan Payments, Loan Balances, Agent Commissions (₱6/water container, ₱20/ice sack) |
 | **Executives** | Dashboard across all departments for any date range, Goals & Decisions |
 | **Product Development** | Product Ideas & Projects (Idea → Research → Testing → Launched) |
-| **IT** | Equipment & Assets (filter system, ice machine, freezers, vehicles, with service dates), Repair Tickets (anyone can file one) |
+| **IT** | Ask Claude (an AI assistant: pick a saved prompt or type a question, choose which data Claude may see, and get an answer; every question is logged), Claude Prompt Library (IT manages saved prompts and who can use each), Equipment & Assets, Repair Tickets (anyone can file one) |
 | **Security** | Security Incidents (cash shortages, lost containers…), Users & Access, Audit Log of every sign-in and change |
 
 ## Access rules
