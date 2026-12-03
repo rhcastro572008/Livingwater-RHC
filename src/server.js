@@ -22,6 +22,7 @@ const EXTRA_READERS = {
   sales: ['accounting', 'marketing'],
   hr: ['accounting'],
   it: ['security'],
+  procurement: ['accounting'],
 };
 
 const depts = u => (u.departments || '').split(',').map(s => s.trim()).filter(Boolean);
@@ -117,6 +118,14 @@ function clean(ent, body) {
   return out;
 }
 
+function syncPoStatus(poId) {
+  const po = db.prepare('SELECT qty, status FROM purchase_orders WHERE id = ?').get(poId);
+  if (!po || po.status === 'Cancelled') return;
+  const got = db.prepare('SELECT COALESCE(SUM(qty_received), 0) n FROM receivings WHERE po_id = ?').get(poId).n;
+  const status = got <= 0 ? (po.status === 'Draft' ? 'Draft' : 'Sent') : got >= po.qty ? 'Received' : 'Partly received';
+  db.prepare("UPDATE purchase_orders SET status = ?, updated_at = datetime('now') WHERE id = ?").run(status, poId);
+}
+
 function entityParam(req, res, next) {
   const key = req.params.entity;
   if (!ENTITIES[key]) return res.status(404).json({ error: 'Unknown module' });
@@ -162,6 +171,7 @@ app.post('/api/e/:entity', entityParam, (req, res) => {
     const info = db.prepare(`INSERT INTO ${req.entKey} (${cols.map(c => `"${c}"`).join(',')}${cols.length ? ',' : ''} created_by) VALUES (${cols.map(() => '?').join(',')}${cols.length ? ',' : ''} ?)`)
       .run(...cols.map(c => data[c]), req.user.id);
     audit(req, 'create', req.entKey, info.lastInsertRowid, data);
+    if (req.entKey === 'receivings') syncPoStatus(data.po_id);
     res.json(db.prepare(`SELECT * FROM ${req.entKey} WHERE id = ?`).get(info.lastInsertRowid));
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -177,6 +187,7 @@ app.put('/api/e/:entity/:id', entityParam, (req, res) => {
       .run(...cols.map(c => data[c]), req.params.id);
     if (!info.changes) return res.status(404).json({ error: 'Not found' });
     audit(req, 'update', req.entKey, req.params.id, data);
+    if (req.entKey === 'receivings') syncPoStatus(db.prepare('SELECT po_id FROM receivings WHERE id = ?').get(req.params.id)?.po_id);
     res.json(db.prepare(`SELECT * FROM ${req.entKey} WHERE id = ?`).get(req.params.id));
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -186,6 +197,7 @@ app.delete('/api/e/:entity/:id', entityParam, (req, res) => {
   const row = db.prepare(`SELECT * FROM ${req.entKey} WHERE id = ?`).get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Not found' });
   db.prepare(`DELETE FROM ${req.entKey} WHERE id = ?`).run(req.params.id);
+  if (req.entKey === 'receivings') syncPoStatus(row.po_id);
   audit(req, 'delete', req.entKey, req.params.id, row);
   res.json({ ok: true });
 });
@@ -196,12 +208,14 @@ app.get('/api/lookup/:entity', entityParam, (req, res) => {
   let rows;
   if (req.entKey === 'delivery_runs') {
     rows = db.prepare(`SELECT r.id, r.date || ' · ' || COALESCE(e.nickname, e.name, '?') AS label FROM delivery_runs r LEFT JOIN employees e ON e.id = r.rider_id ORDER BY r.date DESC LIMIT 1000`).all();
+  } else if (req.entKey === 'purchase_orders') {
+    rows = db.prepare(`SELECT o.id, COALESCE(NULLIF(o.po_no,''), 'PO ' || o.id) || ' · ' || COALESCE(s.name, '?') || ' · ' || o.item AS label FROM purchase_orders o LEFT JOIN suppliers s ON s.id = o.supplier_id ORDER BY o.date DESC LIMIT 2000`).all();
   } else if (req.entKey === 'customers') {
     rows = db.prepare(`SELECT id, name || CASE WHEN blk IS NOT NULL OR lot IS NOT NULL THEN ' (B' || COALESCE(blk,'-') || ' L' || COALESCE(lot,'-') || ')' ELSE '' END AS label, blk, lot FROM customers ORDER BY name`).all();
   } else if (req.entKey === 'employees') {
     rows = db.prepare(`SELECT id, COALESCE(NULLIF(nickname,''), name) AS label, position, status FROM employees ORDER BY label`).all();
   } else if (req.entKey === 'products') {
-    rows = db.prepare(`SELECT id, name AS label, price, category, active FROM products ORDER BY category, name`).all();
+    rows = db.prepare(`SELECT id, name AS label, price, commission, category, active FROM products ORDER BY category, name`).all();
   } else {
     const disp = e.display || e.fields[0].name;
     rows = db.prepare(`SELECT id, "${disp}" AS label FROM ${req.entKey} ORDER BY label LIMIT 2000`).all();
@@ -216,12 +230,13 @@ const DENOMS = ['1000', '500', '200', '100', '50', '20'];
 function runSummary(id) {
   const run = db.prepare(`SELECT r.*, COALESCE(e.nickname, e.name) AS rider FROM delivery_runs r LEFT JOIN employees e ON e.id = r.rider_id WHERE r.id = ?`).get(id);
   if (!run) return null;
-  const lines = db.prepare(`SELECT l.*, COALESCE(l.blk, c.blk) AS blk, COALESCE(l.lot, c.lot) AS lot, c.name AS customer, p.name AS product FROM delivery_lines l
+  const lines = db.prepare(`SELECT l.*, COALESCE(l.blk, c.blk) AS blk, COALESCE(l.lot, c.lot) AS lot, c.name AS customer, p.name AS product, COALESCE(p.commission, 0) AS commission_rate FROM delivery_lines l
     LEFT JOIN customers c ON c.id = l.customer_id LEFT JOIN products p ON p.id = l.product_id WHERE l.run_id = ? ORDER BY l.id`).all(id);
-  let qty = 0, sales = 0, collected = 0, unpaid = 0, borrowed = 0, returned = 0;
+  let qty = 0, sales = 0, collected = 0, unpaid = 0, borrowed = 0, returned = 0, commission = 0;
   for (const l of lines) {
     const amt = (l.qty || 0) * (l.unit_price || 0);
     l.amount = money(amt);
+    l.commission = money((l.qty || 0) * l.commission_rate); commission += l.commission;
     qty += l.qty || 0; sales += amt; borrowed += l.borrowed || 0; returned += l.returned || 0;
     if (l.paid) collected += amt; else unpaid += amt;
   }
@@ -232,7 +247,7 @@ function runSummary(id) {
   return {
     run, lines,
     totals: {
-      qty, sales: money(sales), collected: money(collected), unpaid: money(unpaid), borrowed, returned,
+      qty, sales: money(sales), commission: money(commission), collected: money(collected), unpaid: money(unpaid), borrowed, returned,
       cash: money(cash), gc: money(run.gc), expenses: money(run.expenses),
       accounted: money(accounted), over_short: money(accounted - collected),
     },
@@ -288,6 +303,47 @@ app.get('/api/reports/sales', (req, res) => {
   res.json(salesData(from, to));
 });
 
+// Agent (rider) commission: units delivered × the product's commission per unit.
+// Delivery sheets count every line; ice orders count when not cancelled and a rider is set.
+app.get('/api/reports/commissions', (req, res) => {
+  const u = req.user;
+  if (!(isAdmin(u) || u.role === 'executive' || ['hr', 'accounting', 'production'].some(d => depts(u).includes(d)))) return res.status(403).json({ error: 'No access' });
+  const { from, to } = range(req);
+  const rows = db.prepare(`
+    SELECT rider_id, rider, category, SUM(qty) qty, SUM(commission) commission FROM (
+      SELECT r.rider_id, COALESCE(e.nickname, e.name) rider, COALESCE(p.category, 'Other') category, l.qty, l.qty * COALESCE(p.commission, 0) commission
+        FROM delivery_lines l JOIN delivery_runs r ON r.id = l.run_id LEFT JOIN employees e ON e.id = r.rider_id LEFT JOIN products p ON p.id = l.product_id
+        WHERE r.date BETWEEN ? AND ?
+      UNION ALL
+      SELECT o.rider_id, COALESCE(e.nickname, e.name), COALESCE(p.category, 'Ice'), o.qty, o.qty * COALESCE(p.commission, 0)
+        FROM ice_orders o LEFT JOIN employees e ON e.id = o.rider_id LEFT JOIN products p ON p.id = o.product_id
+        WHERE o.date BETWEEN ? AND ? AND o.status != 'Cancelled' AND o.rider_id IS NOT NULL
+    ) GROUP BY rider_id, category`).all(from, to, from, to);
+  const by = {};
+  for (const r of rows) {
+    const b = by[r.rider_id] = by[r.rider_id] || { rider_id: r.rider_id, rider: r.rider || '—', water_qty: 0, ice_qty: 0, other_qty: 0, commission: 0 };
+    if (r.category === 'Water') b.water_qty += r.qty || 0; else if (r.category === 'Ice') b.ice_qty += r.qty || 0; else b.other_qty += r.qty || 0;
+    b.commission = money(b.commission + (r.commission || 0));
+  }
+  const list = Object.values(by).sort((a, b) => b.commission - a.commission);
+  res.json({ from, to, riders: list, total: money(list.reduce((s, r) => s + r.commission, 0)) });
+});
+
+// Procurement → Accounting: what each purchase order costs, what has arrived, and what is still owed.
+function payables() {
+  return db.prepare(`SELECT o.id, o.po_no, o.date, o.item, o.qty, o.unit, o.unit_price, o.status, o.due_date, s.name supplier,
+      o.qty * o.unit_price total,
+      COALESCE((SELECT SUM(qty_received) FROM receivings WHERE po_id = o.id), 0) received,
+      COALESCE((SELECT SUM(amount) FROM supplier_payments WHERE po_id = o.id), 0) paid
+    FROM purchase_orders o LEFT JOIN suppliers s ON s.id = o.supplier_id WHERE o.status != 'Cancelled' ORDER BY o.date DESC`).all()
+    .map(r => ({ ...r, total: money(r.total), paid: money(r.paid), balance: money(r.total - r.paid) }));
+}
+app.get('/api/reports/payables', (req, res) => {
+  if (!canRead(req.user, 'purchase_orders')) return res.status(403).json({ error: 'No access' });
+  const rows = payables();
+  res.json({ rows, totalOwed: money(rows.reduce((a, r) => a + Math.max(0, r.balance), 0)) });
+});
+
 app.get('/api/reports/containers', (req, res) => {
   if (!canRead(req.user, 'delivery_runs')) return res.status(403).json({ error: 'No access' });
   const rows = db.prepare(`SELECT c.id, c.name, c.blk, c.lot, SUM(COALESCE(l.borrowed,0)) borrowed, SUM(COALESCE(l.returned,0)) returned,
@@ -325,6 +381,10 @@ app.get('/api/reports/overview', (req, res) => {
   if (canRead(u, 'attendance')) {
     out.attendance = db.prepare("SELECT status, COUNT(*) n FROM attendance WHERE date = ? GROUP BY status").all(to);
     out.activeEmployees = db.prepare("SELECT COUNT(*) n FROM employees WHERE status = 'Active'").get().n;
+  }
+  if (canRead(u, 'purchase_orders')) {
+    out.owedSuppliers = money(payables().reduce((a, r) => a + Math.max(0, r.balance), 0));
+    out.pendingRequests = db.prepare("SELECT COUNT(*) n FROM purchase_requests WHERE status = 'Requested'").get().n;
   }
   if (canRead(u, 'tickets')) out.openTickets = db.prepare("SELECT COUNT(*) n FROM tickets WHERE status != 'Done'").get().n;
   if (canRead(u, 'incidents')) out.openIncidents = db.prepare("SELECT COUNT(*) n FROM incidents WHERE status != 'Closed'").get().n;

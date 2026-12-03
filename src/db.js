@@ -58,14 +58,14 @@ function seed() {
     console.log(`Created admin user "admin" (password: ${process.env.ADMIN_PASSWORD ? 'from ADMIN_PASSWORD' : 'livingwater'}). Change it after first login.`);
   }
   if (db.prepare('SELECT COUNT(*) n FROM products').get().n === 0) {
-    // GUESS: prices read from the Dec 2 delivery sheet (mostly ₱25, some ₱30/₱35, a few ₱180). Edit in Products & Prices.
-    const ins = db.prepare('INSERT INTO products (name, category, unit, price, active) VALUES (?,?,?,?,1)');
+    // Prices and agent commission confirmed by the owner on 2026-12-03. Edit in Products & Prices.
+    const ins = db.prepare('INSERT INTO products (name, category, unit, price, commission, active) VALUES (?,?,?,?,?,1)');
     [
-      ['Water refill (5 gal)', 'Water', 'container', 25],
-      ['Water refill (5 gal, ₱30)', 'Water', 'container', 30],
-      ['Water refill (5 gal, ₱35)', 'Water', 'container', 35],
-      ['New container + water', 'Container', 'container', 180],
-      ['Tube ice (bag)', 'Ice', 'bag', 0],
+      ['Water ₱20', 'Water', 'container', 20, 6],
+      ['Water ₱25', 'Water', 'container', 25, 6],
+      ['Water ₱30', 'Water', 'container', 30, 6],
+      ['Ice sack ₱180', 'Ice', 'sack', 180, 20],
+      ['Ice sack ₱170', 'Ice', 'sack', 170, 20],
     ].forEach(p => ins.run(...p));
   }
   if (db.prepare('SELECT COUNT(*) n FROM employees').get().n === 0) {

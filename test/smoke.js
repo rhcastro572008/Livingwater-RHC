@@ -16,6 +16,7 @@ function client() {
   const prods = (await admin('/api/lookup/products')).data;
   const emps = (await admin('/api/lookup/employees')).data;
   const water = prods.find(p => p.price === 25), big = prods.find(p => p.price === 180);
+  assert.equal(water.commission, 6); assert.equal(big.commission, 20);
   const mike = emps.find(e => e.label === 'Mike');
   const c1 = (await admin('/api/e/customers', 'POST', { name: 'Santos', blk: '3', lot: '12' })).data;
   const c2 = (await admin('/api/e/customers', 'POST', { name: 'Reyes', blk: '5', lot: '7' })).data;
@@ -28,12 +29,25 @@ function client() {
   const s = (await admin(`/api/reports/run/${run.id}`)).data;
   assert.equal(s.totals.collected, 850); assert.equal(s.totals.unpaid, 180); assert.equal(s.totals.cash, 355); assert.equal(s.totals.over_short, -20);
   await admin('/api/e/ice_orders', 'POST', { date: '2026-12-02', rider_id: emps.find(e => e.label === 'Khurtz').id, customer_text: 'Aling Nena', qty: 12, unit_price: 40, paid: 1 });
+  // commission: Mike 4+30 water ×6 + 1 ice ×20 = 224; Khurtz 12 ice ×20 = 240
+  const com = (await admin('/api/reports/commissions?from=2026-12-02&to=2026-12-02')).data;
+  assert.equal(com.riders.find(r => r.rider === 'Mike').commission, 224);
+  assert.equal(com.total, 224);
   await admin('/api/e/walkin_sales', 'POST', { date: '2026-12-02', product_id: water.id, qty: 3, unit_price: 25 });
   const sales = (await admin('/api/reports/sales?from=2026-12-02&to=2026-12-02')).data;
   assert.equal(sales.total.amount, 100 + 180 + 750 + 480 + 75);
   const cont = (await admin('/api/reports/containers')).data;
   assert.equal(cont.find(c => c.name === 'Santos').outstanding, 1);
   assert.equal((await admin('/api/e/ice_orders', 'POST', { date: 'bad', qty: 1 })).status, 400);
+  // procurement flow: request → PO → partial receive → payment → payable balance
+  const sup = (await admin('/api/e/suppliers', 'POST', { name: 'AquaFilters Inc' })).data;
+  const prq = (await admin('/api/e/purchase_requests', 'POST', { date: '2026-12-02', requested_by: 'Mike', item: 'Sediment filter', qty: 10 })).data;
+  const po = (await admin('/api/e/purchase_orders', 'POST', { date: '2026-12-02', supplier_id: sup.id, request_id: prq.id, item: 'Sediment filter', qty: 10, unit_price: 150, status: 'Sent' })).data;
+  await admin('/api/e/receivings', 'POST', { date: '2026-12-03', po_id: po.id, qty_received: 6 });
+  assert.equal((await admin(`/api/e/purchase_orders/${po.id}`)).data.status, 'Partly received');
+  await admin('/api/e/supplier_payments', 'POST', { date: '2026-12-03', po_id: po.id, amount: 500 });
+  const pay = (await admin('/api/reports/payables')).data;
+  assert.equal(pay.rows[0].balance, 1000); assert.equal(pay.rows[0].received, 6);
   // a Production staff user cannot touch HR or Accounting
   assert.equal((await admin('/api/users', 'POST', { username: 'prod1', password: 'prodpass1', role: 'staff', departments: 'production' })).status, 200);
   const prod = client();
@@ -42,6 +56,8 @@ function client() {
   assert.equal((await prod('/api/e/payroll')).status, 403);
   assert.equal((await prod('/api/e/expenses', 'POST', { date: '2026-12-02', amount: 1 })).status, 403);
   assert.equal((await prod('/api/users')).status, 403);
+  assert.equal((await prod('/api/e/purchase_requests', 'POST', { date: '2026-12-03', requested_by: 'prod1', item: 'Caps', qty: 100 })).status, 200);
+  assert.equal((await prod('/api/e/purchase_orders')).status, 403);
   assert.equal((await prod('/api/e/tickets', 'POST', { date: '2026-12-02', title: 'Freezer noisy' })).status, 200);
   const audit = (await admin('/api/audit')).data;
   assert.ok(audit.some(a => a.action === 'create' && a.entity === 'delivery_lines'));

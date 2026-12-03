@@ -62,10 +62,13 @@ function navItems() {
     ['Marketing', [E('campaigns'), E('leads')]],
     ['Accounting', [
       { href: '#/accounting/remittance', label: 'Rider Remittances', show: can('delivery_runs') && can('expenses') },
-      E('expenses'), E('receivables'),
+      E('expenses'), E('receivables'), E('supplier_payments'),
       { href: '#/accounting/balances', label: 'Who Owes Us', show: can('receivables') },
     ]],
-    ['HR', [E('employees'), E('attendance'), E('payroll')]],
+    ['Procurement', [E('purchase_requests'), E('purchase_orders'), E('receivings'), E('suppliers'),
+      { href: '#/procurement/payables', label: 'Payables to Suppliers', show: can('purchase_orders') }]],
+    ['HR', [E('employees'), E('attendance'), E('payroll'),
+      { href: '#/hr/commissions', label: 'Agent Commissions', show: META.user.role !== 'staff' || ['hr', 'accounting', 'production'].some(d => META.user.departments.split(',').includes(d)) }]],
     ['Executives', [E('goals')]],
     ['Product Development', [E('product_projects')]],
     ['IT', [E('assets'), E('tickets')]],
@@ -105,6 +108,8 @@ async function route() {
     if (parts[0] === 'sales' && parts[1] === 'report') return await viewSalesReport(v);
     if (parts[0] === 'accounting' && parts[1] === 'remittance') return await viewRemittance(v);
     if (parts[0] === 'accounting' && parts[1] === 'balances') return await viewBalances(v);
+    if (parts[0] === 'procurement' && parts[1] === 'payables') return await viewPayables(v);
+    if (parts[0] === 'hr' && parts[1] === 'commissions') return await viewCommissions(v);
     if (parts[0] === 'security' && parts[1] === 'users') return await viewUsers(v);
     if (parts[0] === 'security' && parts[1] === 'audit') return await viewAudit(v);
     if (parts[0] === 'account') return viewAccount(v);
@@ -256,6 +261,7 @@ async function viewDashboard(v, from = today(), to = today()) {
       ${o.runs ? stat('Cash over / short', peso(short), short < 0 ? 'bad' : 'good') + stat('Containers still out', o.containersOut, 'warn') + stat('Pending ice orders', `${o.pendingIce.n || 0} (${o.pendingIce.q || 0} bags)`) : ''}
       ${o.expenses !== undefined ? stat('Expenses (office + riders)', peso(o.expenses + o.runExpenses)) : ''}
       ${s && o.expenses !== undefined ? stat('Collected less expenses', peso(s.total.collected - o.expenses - o.runExpenses)) : ''}
+      ${o.owedSuppliers !== undefined ? stat('Owed to suppliers', peso(o.owedSuppliers), o.owedSuppliers ? 'warn' : '') + stat('Purchase requests to approve', o.pendingRequests, o.pendingRequests ? 'warn' : '') : ''}
       ${o.activeEmployees !== undefined ? stat('Active employees', o.activeEmployees) : ''}
       ${o.openTickets !== undefined ? stat('Open IT/repair tickets', o.openTickets) : ''}
       ${o.serviceDue !== undefined ? stat('Equipment service due (7 days)', o.serviceDue, o.serviceDue ? 'warn' : '') : ''}
@@ -307,7 +313,7 @@ async function viewSheet(v, id) {
     ${S.run.notes ? `<p class="muted">${esc(S.run.notes)}</p>` : ''}</div>
     <div class="grid">
       ${stat('Containers delivered', T.qty)}${stat('Sales', peso(T.sales))}${stat('Collected (paid)', peso(T.collected))}
-      ${stat('Unpaid / credit', peso(T.unpaid), T.unpaid ? 'warn' : '')}${stat('Borrowed / returned', `${T.borrowed} / ${T.returned}`)}
+      ${stat('Unpaid / credit', peso(T.unpaid), T.unpaid ? 'warn' : '')}${stat('Borrowed / returned', `${T.borrowed} / ${T.returned}`)}${stat('Rider commission', peso(T.commission))}
       ${stat('Over / short', peso(T.over_short), T.over_short < 0 ? 'bad' : 'good')}
     </div>
     <div class="card sheet"><h3>Deliveries</h3><div class="table-wrap"><table>
@@ -384,7 +390,8 @@ async function viewIceBoard(v, date = today()) {
   const orders = await api('/api/e/ice_orders?date=' + date);
   const ent = META.entities.ice_orders;
   const riders = emps.filter(e => e.position === 'Rider' && e.status !== 'Resigned');
-  const iceProd = products.find(p => p.category === 'Ice');
+  const iceProds = products.filter(p => p.category === 'Ice' && p.active);
+  const iceProd = iceProds[0];
   const cols = [...riders.map(r => ({ id: r.id, name: r.label })), { id: null, name: 'Pick-up / no rider' }];
   const name = o => o.customer_id ? labelOf('customers', o.customer_id) : (o.customer_text || '—');
   v.innerHTML = `<div class="card"><div class="toolbar">
@@ -396,6 +403,7 @@ async function viewIceBoard(v, date = today()) {
       <label>Customer<input name="customer_text" list="custList" placeholder="Name" required></label>
       <datalist id="custList">${customers.map(c => `<option value="${esc(c.label)}">`).join('')}</datalist>
       <label>Qty<input name="qty" type="number" min="1" style="width:80px" required></label>
+      <label>Product<select name="product_id" id="iceProd">${iceProds.map(p => `<option value="${p.id}">${esc(p.label)}</option>`).join('')}</select></label>
       <label>Price<input name="unit_price" type="number" step="any" style="width:90px" value="${esc(iceProd?.price || '')}"></label>
       <label>Paid<input type="checkbox" name="paid"></label>
       <button class="btn primary">+ Add order</button></form>` : ''}
@@ -413,11 +421,12 @@ async function viewIceBoard(v, date = today()) {
   $('#prev', v).onclick = () => go(shiftDate(date, -1));
   $('#next', v).onclick = () => go(shiftDate(date, 1));
   const q = $('#quick', v);
+  if (q && $('#iceProd', q)) $('#iceProd', q).onchange = e => { const p = iceProds.find(x => x.id === +e.target.value); if (p) q.unit_price.value = p.price; };
   if (q) q.onsubmit = async e => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(q));
     const match = customers.find(c => c.label === f.customer_text);
-    const body = { date, rider_id: f.rider_id, qty: f.qty, unit_price: f.unit_price, product_id: iceProd?.id, paid: f.paid ? 1 : 0, kind: f.rider_id ? 'Delivery' : 'Pick-up' };
+    const body = { date, rider_id: f.rider_id, qty: f.qty, unit_price: f.unit_price, product_id: f.product_id || iceProd?.id, paid: f.paid ? 1 : 0, kind: f.rider_id ? 'Delivery' : 'Pick-up' };
     if (match) body.customer_id = match.id; else body.customer_text = f.customer_text;
     try { await api('/api/e/ice_orders', { method: 'POST', body }); go(date); } catch (err) { fail(err); }
   };
@@ -483,6 +492,34 @@ async function viewBalances(v) {
   v.innerHTML = `<div class="grid-2">
     <div class="card"><h3>Credit ledger (Customer Credit)</h3>${table([{ label: 'Customer', key: 'name' }, { label: 'Balance', num: true, get: x => peso(x.balance) }, { label: 'Last entry', key: 'last_date' }], r.ledger)}</div>
     <div class="card"><h3>Unpaid deliveries (from delivery sheets)</h3>${table([{ label: 'Customer', key: 'name' }, { label: 'Amount', num: true, get: x => peso(x.amount) }, { label: 'Last delivery', key: 'last_date' }], r.unpaidDeliveries)}</div></div>`;
+}
+
+// ---------- Procurement ----------
+async function viewPayables(v) {
+  title('Payables to Suppliers');
+  const p = await api('/api/reports/payables');
+  const open = p.rows.filter(r => r.balance > 0.001);
+  const overdue = open.filter(r => r.due_date && r.due_date < today());
+  v.innerHTML = `<div class="grid">${stat('Total owed', peso(p.totalOwed), p.totalOwed ? 'warn' : '')}${stat('Unpaid orders', open.length)}${stat('Overdue', overdue.length, overdue.length ? 'bad' : '')}</div>
+    <div class="card"><p class="muted">Each purchase order's cost, what has been received, and what Accounting has paid (Supplier Payments).</p>${table([
+      { label: 'Date', key: 'date' }, { label: 'PO #', key: 'po_no' }, { label: 'Supplier', key: 'supplier' }, { label: 'Item', key: 'item' },
+      { label: 'Received', num: true, get: r => `${r.received} / ${r.qty}` }, { label: 'Status', html: r => `<span class="pill">${esc(r.status)}</span>` },
+      { label: 'Total', num: true, get: r => peso(r.total) }, { label: 'Paid', num: true, get: r => peso(r.paid) },
+      { label: 'Balance', num: true, html: r => `<b class="${r.balance > 0 ? (r.due_date && r.due_date < today() ? 'bad' : 'warn') : 'good'}">${peso(r.balance)}</b>` },
+      { label: 'Due', key: 'due_date' }], p.rows)}</div>`;
+}
+
+// ---------- HR: commissions ----------
+async function viewCommissions(v, from = shiftDate(today(), -6), to = today()) {
+  title('Agent Commissions');
+  const c = await api(`/api/reports/commissions?from=${from}&to=${to}`);
+  v.innerHTML = `<div class="card">${rangeBar(from, to)}</div>
+    <div class="grid">${stat('Total commission', peso(c.total))}${stat('Agents paid', c.riders.length)}</div>
+    <div class="card">${table([
+      { label: 'Agent', key: 'rider' }, { label: 'Water containers', key: 'water_qty', num: true }, { label: 'Ice sacks', key: 'ice_qty', num: true },
+      { label: 'Commission', key: 'c', num: true, html: r => `<b>${peso(r.commission)}</b>` }], c.riders, { foot: { rider: 'Total', water_qty: c.riders.reduce((a, r) => a + r.water_qty, 0), ice_qty: c.riders.reduce((a, r) => a + r.ice_qty, 0), c: peso(c.total) } })}
+      <p class="muted">Rates come from Products &amp; Prices (now ₱6 per water container, ₱20 per ice sack). Counts every delivery-sheet line and every ice order with a rider that isn't cancelled.</p></div>`;
+  wireRange(v, (a, b) => viewCommissions(v, a, b).catch(fail));
 }
 
 // ---------- Security ----------
