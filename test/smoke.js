@@ -1,0 +1,49 @@
+// End-to-end API check: node test/smoke.js http://localhost:3000
+const base = process.argv[2] || 'http://localhost:3000';
+const assert = require('assert');
+function client() {
+  let cookie = '';
+  return async (path, method = 'GET', body) => {
+    const r = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json', cookie }, body: body ? JSON.stringify(body) : undefined });
+    const sc = r.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0];
+    return { status: r.status, data: await r.json().catch(() => null) };
+  };
+}
+(async () => {
+  const admin = client();
+  assert.equal((await admin('/api/e/customers')).status, 401);
+  assert.equal((await admin('/api/login', 'POST', { username: 'admin', password: 'livingwater' })).status, 200);
+  const prods = (await admin('/api/lookup/products')).data;
+  const emps = (await admin('/api/lookup/employees')).data;
+  const water = prods.find(p => p.price === 25), big = prods.find(p => p.price === 180);
+  const mike = emps.find(e => e.label === 'Mike');
+  const c1 = (await admin('/api/e/customers', 'POST', { name: 'Santos', blk: '3', lot: '12' })).data;
+  const c2 = (await admin('/api/e/customers', 'POST', { name: 'Reyes', blk: '5', lot: '7' })).data;
+  const run = (await admin('/api/e/delivery_runs', 'POST', { date: '2026-12-02', rider_id: mike.id, expenses: 425, gc: 50 })).data;
+  await admin('/api/e/delivery_lines', 'POST', { run_id: run.id, customer_id: c1.id, product_id: water.id, qty: 4, unit_price: 25, borrowed: 2, returned: 1, paid: 1 });
+  await admin('/api/e/delivery_lines', 'POST', { run_id: run.id, customer_id: c2.id, product_id: big.id, qty: 1, unit_price: 180, paid: 0 });
+  await admin('/api/e/delivery_lines', 'POST', { run_id: run.id, customer_id: c2.id, product_id: water.id, qty: 30, unit_price: 25, paid: 1 });
+  // collected = 100 + 750 = 850; cash 1x200 + 1x100 + 2x20 + 15 coins = 355; +gc 50 +exp 425 = 830 -> short 20
+  await admin(`/api/e/delivery_runs/${run.id}`, 'PUT', { cash_count: JSON.stringify({ 200: 1, 100: 1, 20: 2, coins: 15 }) });
+  const s = (await admin(`/api/reports/run/${run.id}`)).data;
+  assert.equal(s.totals.collected, 850); assert.equal(s.totals.unpaid, 180); assert.equal(s.totals.cash, 355); assert.equal(s.totals.over_short, -20);
+  await admin('/api/e/ice_orders', 'POST', { date: '2026-12-02', rider_id: emps.find(e => e.label === 'Khurtz').id, customer_text: 'Aling Nena', qty: 12, unit_price: 40, paid: 1 });
+  await admin('/api/e/walkin_sales', 'POST', { date: '2026-12-02', product_id: water.id, qty: 3, unit_price: 25 });
+  const sales = (await admin('/api/reports/sales?from=2026-12-02&to=2026-12-02')).data;
+  assert.equal(sales.total.amount, 100 + 180 + 750 + 480 + 75);
+  const cont = (await admin('/api/reports/containers')).data;
+  assert.equal(cont.find(c => c.name === 'Santos').outstanding, 1);
+  assert.equal((await admin('/api/e/ice_orders', 'POST', { date: 'bad', qty: 1 })).status, 400);
+  // a Production staff user cannot touch HR or Accounting
+  assert.equal((await admin('/api/users', 'POST', { username: 'prod1', password: 'prodpass1', role: 'staff', departments: 'production' })).status, 200);
+  const prod = client();
+  await prod('/api/login', 'POST', { username: 'prod1', password: 'prodpass1' });
+  assert.equal((await prod('/api/e/delivery_lines', 'POST', { run_id: run.id, qty: 1, unit_price: 25 })).status, 200);
+  assert.equal((await prod('/api/e/payroll')).status, 403);
+  assert.equal((await prod('/api/e/expenses', 'POST', { date: '2026-12-02', amount: 1 })).status, 403);
+  assert.equal((await prod('/api/users')).status, 403);
+  assert.equal((await prod('/api/e/tickets', 'POST', { date: '2026-12-02', title: 'Freezer noisy' })).status, 200);
+  const audit = (await admin('/api/audit')).data;
+  assert.ok(audit.some(a => a.action === 'create' && a.entity === 'delivery_lines'));
+  console.log('All smoke checks passed');
+})().catch(e => { console.error(e); process.exit(1); });
