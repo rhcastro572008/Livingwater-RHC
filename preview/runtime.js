@@ -2,7 +2,7 @@
    SQLite compiled to JavaScript (sql.js), saved in this browser's localStorage.
    Built into one page by scripts/build-preview.js. */
 (function () {
-  const STORE_KEY = 'lw-preview-db-v1';
+  const STORE_KEY = 'lw-preview-db-v2';
   const SESSION_KEY = 'lw-preview-session';
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch { return null; } },
@@ -165,9 +165,7 @@
     await call('POST', '/api/e/receivables', { date: d(2), customer_id: cust[5].id, amount: 900, kind: 'Charge', notes: 'Sample' });
     const sup = await call('POST', '/api/e/suppliers', { name: 'AquaPure Supply (sample)', contact_person: 'Joy', supplies: 'Filters, caps, seals', terms: '15 days' });
     const sup2 = await call('POST', '/api/e/suppliers', { name: 'Metro Ice Bags (sample)', supplies: 'Ice sacks', terms: 'Cash on delivery' });
-    const prq = await call('POST', '/api/e/purchase_requests', { date: d(4), requested_by: 'Mike', department: 'production', item: 'Sediment filter 20"', qty: 10, unit: 'pc', est_cost: 1500, status: 'Ordered', approved_by: 'Raymond' });
-    await call('POST', '/api/e/purchase_requests', { date: d(0), requested_by: 'Khurtz', department: 'production', item: 'Ice sacks', qty: 500, unit: 'pc', est_cost: 1000, reason: 'Running low' });
-    const po = await call('POST', '/api/e/purchase_orders', { date: d(3), po_no: 'PO-0001', supplier_id: sup.id, request_id: prq.id, item: 'Sediment filter 20"', qty: 10, unit: 'pc', unit_price: 145, status: 'Sent', due_date: d(-12) });
+    const po = await call('POST', '/api/e/purchase_orders', { date: d(3), po_no: 'PO-0001', supplier_id: sup.id, item: 'Sediment filter 20"', qty: 10, unit: 'pc', unit_price: 145, status: 'Sent', due_date: d(-12) });
     await call('POST', '/api/e/receivings', { date: d(1), po_id: po.id, qty_received: 6, received_by: 'Mike', dr_no: 'DR-5521' });
     await call('POST', '/api/e/supplier_payments', { date: d(1), po_id: po.id, amount: 500, method: 'GCash', reference: 'Sample' });
     const po0 = await call('POST', '/api/e/purchase_orders', { date: d(6), po_no: 'PO-0000', supplier_id: sup2.id, item: 'Ice sacks', qty: 1000, unit: 'pc', unit_price: 2, status: 'Sent', due_date: d(1) });
@@ -177,7 +175,31 @@
     await call('POST', '/api/e/tickets', { date: d(0), title: 'Freezer door seal loose (sample)', priority: 'Normal' });
     await call('POST', '/api/e/goals', { title: 'Reach 300 containers a day (sample)', owner: 'Raymond', status: 'On track' });
     await call('POST', '/api/e/leads', { name: 'New subdivision HOA (sample)', area: 'Phase 3', source: 'Referral', stage: 'Contacted' });
-    for (const e of ['Mike', 'Khurtz', 'Ram', 'Mark', 'Jonar']) await call('POST', '/api/e/attendance', { date: d(0), employee_id: E(e), time_in: '07:00', status: e === 'Jonar' ? 'Absent' : 'Present' });
+    for (const e of ['Mike', 'Khurtz', 'Ram', 'Mark', 'Jonar']) {
+      await call('PUT', '/api/e/employees/' + E(e), { daily_rate: 450, date_hired: '2025-06-01' });
+      for (let day = 13; day >= 0; day--) await call('POST', '/api/e/attendance', { date: d(day), employee_id: E(e), time_in: '07:00', status: (day + e.length) % 9 === 0 ? 'Absent' : 'Present' });
+    }
+    const loan = await call('POST', '/api/e/employee_loans', { date: d(20), employee_id: E('Ram'), type: 'Loan', amount: 5000, deduction_per_payroll: 500, purpose: 'Tuition (sample)', approved_by: 'Raymond' });
+    await call('POST', '/api/e/loan_payments', { date: d(15), loan_id: loan.id, amount: 500 });
+    await call('POST', '/api/e/loan_payments', { date: d(1), loan_id: loan.id, amount: 500 });
+    const ca = await call('POST', '/api/e/employee_loans', { date: d(5), employee_id: E('Jonar'), type: 'Cash advance', amount: 1000, deduction_per_payroll: 1000, purpose: 'Sample' });
+    await call('POST', '/api/e/loan_payments', { date: d(0), loan_id: ca.id, amount: 1000 });
+    await call('POST', '/api/e/employee_income', { date: d(2), employee_id: E('Mike'), type: 'Incentive', amount: 300, description: 'Most containers this week (sample)' });
+    await call('POST', '/api/e/employee_income', { date: d(4), employee_id: E('Khurtz'), type: 'Allowance', amount: 150, description: 'Load allowance (sample)' });
+    await call('POST', '/api/e/employee_income', { date: d(6), employee_id: E('Mark'), type: 'Other income', amount: 200, description: 'Helped at refilling (sample)' });
+    // a drawn sample "photo" of a paper sheet and a whiteboard
+    const fake = (titleText, lines) => {
+      const c = document.createElement('canvas'); c.width = 900; c.height = 600; const g = c.getContext('2d');
+      g.fillStyle = titleText.includes('Ice') ? '#f7f9fb' : '#fffdf5'; g.fillRect(0, 0, 900, 600);
+      g.fillStyle = '#1b3a8a'; g.font = 'bold 34px sans-serif'; g.fillText(titleText, 30, 55);
+      g.font = '24px sans-serif'; g.fillStyle = '#222';
+      lines.forEach((l, i) => { g.fillText(l, 30, 110 + i * 38); g.strokeStyle = '#c9d3e0'; g.beginPath(); g.moveTo(30, 120 + i * 38); g.lineTo(870, 120 + i * 38); g.stroke(); });
+      g.fillStyle = '#c43a3a'; g.font = 'bold 22px sans-serif'; g.fillText('SAMPLE', 760, 580);
+      return c.toDataURL('image/jpeg', 0.7);
+    };
+    const mikeToday = (await call('GET', `/api/e/delivery_runs?date=${d(0)}&rider_id=${E('Mike')}`))[0];
+    await call('POST', '/api/uploads', { kind: 'Delivery sheet', date: d(0), rider_id: E('Mike'), run_id: mikeToday?.id, filename: 'sheet-mike.jpg', data: fake('Water Daily Prod · Mike', ['# Blk Lot  Name        Qty  DEL   BWD RET PD', '1  3   12  Santos       2  8:15  1   -   50', '2  5   7   Reyes        3  9:15  -   1   75', '3  2   4   Dela Cruz    1  10:15 -   -   20', 'Expenses 150 (gas)', 'Cash 500x0 100x1 20x2 coins 5']) });
+    await call('POST', '/api/uploads', { kind: 'Ice whiteboard', date: d(0), filename: 'whiteboard.jpg', data: fake('Ice Daily Prod', ['Khurtz: Aling Nena 4, Lim Eatery 3', 'Ram: Garcia 5, Mendoza 2', 'Mark: Bautista 6', 'Mike: Santos 3   Jonar: Reyes 4', 'Pick-up: 16-28=12']) });
     await call('POST', '/api/logout');
     sessionData = {}; store.del(SESSION_KEY);
   }

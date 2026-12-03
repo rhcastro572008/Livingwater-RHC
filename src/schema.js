@@ -8,7 +8,6 @@ const DEPARTMENTS = [
   { key: 'sales', label: 'Sales' },
   { key: 'marketing', label: 'Marketing' },
   { key: 'accounting', label: 'Accounting' },
-  { key: 'procurement', label: 'Procurement' },
   { key: 'hr', label: 'HR' },
   { key: 'productdev', label: 'Product Development' },
   { key: 'it', label: 'IT' },
@@ -193,7 +192,7 @@ const ENTITIES = {
 
   // ---------- Procurement ----------
   suppliers: {
-    label: 'Suppliers', dept: 'procurement', shared: true,
+    label: 'Suppliers', dept: 'procurement', adminOnly: true,
     fields: [
       { name: 'name', label: 'Name', type: 'text', required: true },
       { name: 'contact_person', label: 'Contact person', type: 'text' },
@@ -205,31 +204,12 @@ const ENTITIES = {
     display: 'name',
     list: ['name', 'contact_person', 'phone', 'supplies', 'terms'],
   },
-  purchase_requests: {
-    label: 'Purchase Requests', dept: 'procurement', shared: true, anyoneCanCreate: true,
-    fields: [
-      { name: 'date', label: 'Date', type: 'date', required: true },
-      { name: 'requested_by', label: 'Requested by', type: 'text', required: true },
-      { name: 'department', label: 'For department', type: 'select', options: DEPARTMENTS.map(d => d.key) },
-      { name: 'item', label: 'Item', type: 'text', required: true },
-      { name: 'qty', label: 'Qty', type: 'number', required: true },
-      { name: 'unit', label: 'Unit', type: 'text' },
-      { name: 'est_cost', label: 'Estimated total (₱)', type: 'money' },
-      { name: 'needed_by', label: 'Needed by', type: 'date' },
-      { name: 'reason', label: 'Reason', type: 'textarea' },
-      { name: 'status', label: 'Status', type: 'select', options: ['Requested', 'Approved', 'Rejected', 'Ordered'], default: 'Requested' },
-      { name: 'approved_by', label: 'Approved by', type: 'text' },
-    ],
-    display: 'item',
-    list: ['date', 'requested_by', 'department', 'item', 'qty', 'est_cost', 'needed_by', 'status'],
-  },
   purchase_orders: {
-    label: 'Purchase Orders', dept: 'procurement',
+    label: 'Purchase Orders', dept: 'procurement', adminOnly: true,
     fields: [
       { name: 'date', label: 'Date', type: 'date', required: true },
       { name: 'po_no', label: 'PO #', type: 'text' },
       { name: 'supplier_id', label: 'Supplier', type: 'ref', ref: 'suppliers', required: true },
-      { name: 'request_id', label: 'From request', type: 'ref', ref: 'purchase_requests' },
       { name: 'item', label: 'Item', type: 'text', required: true },
       { name: 'qty', label: 'Qty ordered', type: 'number', required: true },
       { name: 'unit', label: 'Unit', type: 'text' },
@@ -243,7 +223,7 @@ const ENTITIES = {
     list: ['date', 'po_no', 'supplier_id', 'item', 'qty', 'unit_price', 'expected_date', 'status'],
   },
   receivings: {
-    label: 'Receiving', dept: 'procurement',
+    label: 'Receiving', dept: 'procurement', adminOnly: true,
     fields: [
       { name: 'date', label: 'Date received', type: 'date', required: true },
       { name: 'po_id', label: 'Purchase order', type: 'ref', ref: 'purchase_orders', required: true },
@@ -256,7 +236,7 @@ const ENTITIES = {
     list: ['date', 'po_id', 'qty_received', 'qty_rejected', 'received_by', 'dr_no'],
   },
   supplier_payments: {
-    label: 'Supplier Payments', dept: 'accounting',
+    label: 'Supplier Payments', dept: 'procurement', adminOnly: true,
     fields: [
       { name: 'date', label: 'Date', type: 'date', required: true },
       { name: 'po_id', label: 'Purchase order', type: 'ref', ref: 'purchase_orders', required: true },
@@ -268,6 +248,42 @@ const ENTITIES = {
   },
 
   // ---------- HR ----------
+  employee_loans: {
+    label: 'Employee Loans & Cash Advances', dept: 'hr',
+    fields: [
+      { name: 'date', label: 'Date released', type: 'date', required: true },
+      { name: 'employee_id', label: 'Employee', type: 'ref', ref: 'employees', required: true },
+      { name: 'type', label: 'Type', type: 'select', options: ['Loan', 'Cash advance'], default: 'Loan' },
+      { name: 'amount', label: 'Amount (₱)', type: 'money', required: true },
+      { name: 'deduction_per_payroll', label: 'Deduct per payroll (₱)', type: 'money' },
+      { name: 'purpose', label: 'Purpose', type: 'text' },
+      { name: 'approved_by', label: 'Approved by', type: 'text' },
+      { name: 'status', label: 'Status', type: 'select', options: ['Active', 'Paid', 'Written off'], default: 'Active' },
+    ],
+    list: ['date', 'employee_id', 'type', 'amount', 'deduction_per_payroll', 'purpose', 'status'],
+  },
+  loan_payments: {
+    label: 'Loan Payments', dept: 'hr',
+    fields: [
+      { name: 'date', label: 'Date', type: 'date', required: true },
+      { name: 'loan_id', label: 'Loan', type: 'ref', ref: 'employee_loans', required: true },
+      { name: 'amount', label: 'Amount (₱)', type: 'money', required: true },
+      { name: 'method', label: 'Method', type: 'select', options: ['Payroll deduction', 'Cash', 'GCash'], default: 'Payroll deduction' },
+      { name: 'notes', label: 'Notes', type: 'text' },
+    ],
+    list: ['date', 'loan_id', 'amount', 'method', 'notes'],
+  },
+  employee_income: {
+    label: 'Incentives & Other Income', dept: 'hr',
+    fields: [
+      { name: 'date', label: 'Date', type: 'date', required: true },
+      { name: 'employee_id', label: 'Employee', type: 'ref', ref: 'employees', required: true },
+      { name: 'type', label: 'Type', type: 'select', options: ['Incentive', 'Bonus', '13th month', 'Allowance', 'Overtime', 'Other income'], default: 'Incentive' },
+      { name: 'amount', label: 'Amount (₱)', type: 'money', required: true },
+      { name: 'description', label: 'Description', type: 'text' },
+    ],
+    list: ['date', 'employee_id', 'type', 'amount', 'description'],
+  },
   attendance: {
     label: 'Attendance', dept: 'hr',
     fields: [
@@ -287,12 +303,16 @@ const ENTITIES = {
       { name: 'period_end', label: 'Period end', type: 'date', required: true },
       { name: 'employee_id', label: 'Employee', type: 'ref', ref: 'employees', required: true },
       { name: 'days_worked', label: 'Days worked', type: 'number' },
+      { name: 'basic', label: 'Basic pay (₱)', type: 'money' },
+      { name: 'commission', label: 'Commission (₱)', type: 'money' },
+      { name: 'incentives', label: 'Incentives & other income (₱)', type: 'money' },
       { name: 'gross', label: 'Gross (₱)', type: 'money' },
-      { name: 'deductions', label: 'Deductions / cash advance (₱)', type: 'money' },
+      { name: 'loan_deduction', label: 'Loan / cash advance deduction (₱)', type: 'money' },
+      { name: 'deductions', label: 'Other deductions (₱)', type: 'money' },
       { name: 'net', label: 'Net (₱)', type: 'money' },
       { name: 'paid', label: 'Paid', type: 'bool' },
     ],
-    list: ['period_start', 'period_end', 'employee_id', 'days_worked', 'gross', 'deductions', 'net', 'paid'],
+    list: ['period_start', 'period_end', 'employee_id', 'days_worked', 'gross', 'loan_deduction', 'net', 'paid'],
   },
 
   // ---------- Executives ----------

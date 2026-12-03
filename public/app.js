@@ -52,6 +52,7 @@ async function boot() {
 
 // ---------- navigation ----------
 const can = k => META.entities[k]?.canRead;
+const canHrMoney = () => META.user.role === 'admin' || META.user.role === 'executive' || ['hr', 'accounting'].some(d => META.user.departments.split(',').includes(d));
 function navItems() {
   const E = k => ({ href: '#/m/' + k, label: META.entities[k].label, show: can(k) });
   return [
@@ -59,6 +60,7 @@ function navItems() {
     ['Production', [
       { href: '#/production/sheets', label: 'Daily Delivery Sheets', show: can('delivery_runs') },
       { href: '#/production/ice', label: 'Ice Board', show: can('ice_orders') },
+      { href: '#/production/uploads', label: 'Sheet & Whiteboard Uploads', show: META.canUpload || META.canSeeAllUploads },
       E('ice_orders'),
       { href: '#/production/containers', label: 'Container Balances', show: can('delivery_runs') },
       E('production_batches'),
@@ -70,12 +72,15 @@ function navItems() {
     ['Marketing', [E('campaigns'), E('leads')]],
     ['Accounting', [
       { href: '#/accounting/remittance', label: 'Rider Remittances', show: can('delivery_runs') && can('expenses') },
-      E('expenses'), E('receivables'), E('supplier_payments'),
+      E('expenses'), E('receivables'),
       { href: '#/accounting/balances', label: 'Who Owes Us', show: can('receivables') },
     ]],
-    ['Procurement', [E('purchase_requests'), E('purchase_orders'), E('receivings'), E('suppliers'),
+    ['Procurement (admin)', [E('purchase_orders'), E('receivings'), E('suppliers'), E('supplier_payments'),
       { href: '#/procurement/payables', label: 'Payables to Suppliers', show: can('purchase_orders') }]],
     ['HR', [E('employees'), E('attendance'), E('payroll'),
+      { href: '#/hr/pay', label: 'Pay Summary', show: canHrMoney() },
+      E('employee_income'), E('employee_loans'), E('loan_payments'),
+      { href: '#/hr/loans', label: 'Loan Balances', show: canHrMoney() },
       { href: '#/hr/commissions', label: 'Agent Commissions', show: META.user.role !== 'staff' || ['hr', 'accounting', 'production'].some(d => META.user.departments.split(',').includes(d)) }]],
     ['Executives', [E('goals')]],
     ['Product Development', [E('product_projects')]],
@@ -117,6 +122,9 @@ async function route() {
     if (parts[0] === 'accounting' && parts[1] === 'remittance') return await viewRemittance(v);
     if (parts[0] === 'accounting' && parts[1] === 'balances') return await viewBalances(v);
     if (parts[0] === 'procurement' && parts[1] === 'payables') return await viewPayables(v);
+    if (parts[0] === 'production' && parts[1] === 'uploads') return await viewUploads(v);
+    if (parts[0] === 'hr' && parts[1] === 'pay') return await viewPay(v);
+    if (parts[0] === 'hr' && parts[1] === 'loans') return await viewLoans(v);
     if (parts[0] === 'hr' && parts[1] === 'commissions') return await viewCommissions(v);
     if (parts[0] === 'security' && parts[1] === 'users') return await viewUsers(v);
     if (parts[0] === 'security' && parts[1] === 'audit') return await viewAudit(v);
@@ -268,7 +276,7 @@ async function viewDashboard(v, from = today(), to = today()) {
       ${o.runs ? stat('Cash over / short', peso(short), short < 0 ? 'bad' : 'good') + stat('Containers still out', o.containersOut, 'warn') + stat('Pending ice orders', `${o.pendingIce.n || 0} (${o.pendingIce.q || 0} bags)`) : ''}
       ${o.expenses !== undefined ? stat('Expenses (office + riders)', peso(o.expenses + o.runExpenses)) : ''}
       ${s && o.expenses !== undefined ? stat('Collected less expenses', peso(s.total.collected - o.expenses - o.runExpenses)) : ''}
-      ${o.owedSuppliers !== undefined ? stat('Owed to suppliers', peso(o.owedSuppliers), o.owedSuppliers ? 'warn' : '') + stat('Purchase requests to approve', o.pendingRequests, o.pendingRequests ? 'warn' : '') : ''}
+      ${o.owedSuppliers !== undefined ? stat('Owed to suppliers', peso(o.owedSuppliers), o.owedSuppliers ? 'warn' : '') : ''}
       ${o.activeEmployees !== undefined ? stat('Active employees', o.activeEmployees) : ''}
       ${o.openTickets !== undefined ? stat('Open IT/repair tickets', o.openTickets) : ''}
       ${o.serviceDue !== undefined ? stat('Equipment service due (7 days)', o.serviceDue, o.serviceDue ? 'warn' : '') : ''}
@@ -360,9 +368,11 @@ async function viewSheet(v, id) {
         <tr><td><b>${T.over_short < 0 ? 'Short' : 'Over'}</b></td><td class="num"><b class="${T.over_short < 0 ? 'bad' : 'good'}">${peso(T.over_short)}</b></td></tr>
       </tbody></table>
       <p class="muted">Short = (cash + G.C. + expenses) − collected. Set G.C. and expenses with “Edit header”.</p></div>
-    </div>`;
+    </div>
+    <div class="card" id="sheetUploads"></div>`;
 
   const reload = () => viewSheet(v, id).catch(fail);
+  uploadPanel($('#sheetUploads', v), { title: 'Photo of the paper sheet', kind: 'Delivery sheet', date: S.run.date, rider_id: S.run.rider_id, run_id: S.run.id, filter: { run_id: S.run.id } }).catch(fail);
   if (!w) return;
   $('#editHead', v).onclick = () => openForm('delivery_runs', S.run, { onSaved: reload });
   $('#addLine', v).onclick = async () => {
@@ -422,8 +432,10 @@ async function viewIceBoard(v, date = today()) {
           <span style="${o.status === 'Cancelled' ? 'text-decoration:line-through' : ''}">${esc(name(o))} <b>${o.qty}</b>${o.paid ? ' 💵' : ''}</span>
           <span><span class="pill">${esc(o.status)}</span> ${ent.canWrite ? `<button class="btn sm" data-act="toggle">${o.status === 'Delivered' ? '↺' : '✓'}</button><button class="btn sm" data-act="edit">…</button>` : ''}</span></div>`).join('') || '<p class="muted">No orders</p>'}
       </div>`;
-    }).join('')}</div>`;
+    }).join('')}</div>
+    <div class="card" id="iceUploads"></div>`;
   const go = d => viewIceBoard(v, d).catch(fail);
+  uploadPanel($('#iceUploads', v), { title: 'Whiteboard photo for this day', kind: 'Ice whiteboard', date, filter: { date, kind: 'Ice whiteboard' } }).catch(fail);
   $('#d', v).onchange = e => go(e.target.value);
   $('#prev', v).onclick = () => go(shiftDate(date, -1));
   $('#next', v).onclick = () => go(shiftDate(date, 1));
@@ -516,6 +528,145 @@ async function viewPayables(v) {
       { label: 'Due', key: 'due_date' }], p.rows)}</div>`;
 }
 
+// ---------- Uploads (paper sheet / whiteboard photos) ----------
+// Shrinks photos in the browser so they stay small; PDFs and HEIC go as they are.
+function readFileForUpload(file) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onerror = () => reject(new Error('Could not read the file'));
+    fr.onload = () => {
+      const raw = fr.result;
+      if (!/^image\/(jpeg|png|webp)/.test(file.type)) return resolve(raw);
+      const img = new Image();
+      img.onload = () => {
+        const max = 1800, k = Math.min(1, max / Math.max(img.width, img.height));
+        const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        const out = c.toDataURL('image/jpeg', 0.8);
+        resolve(out.length < raw.length ? out : raw);
+      };
+      img.onerror = () => resolve(raw);
+      img.src = raw;
+    };
+    fr.readAsDataURL(file);
+  });
+}
+async function showUpload(id) {
+  const u = await api('/api/uploads/' + id);
+  const isImg = /^image\/(jpeg|png|webp|gif)/.test(u.mime);
+  $('#modalForm').innerHTML = `<h3>${esc(u.kind)} · ${esc(u.date)}${u.rider_id ? ' · ' + esc(labelOf('employees', u.rider_id)) : ''}</h3>
+    ${isImg ? `<img src="${u.data}" alt="${esc(u.kind)}" style="width:100%;border-radius:8px">` : u.mime === 'application/pdf' ? `<iframe src="${u.data}" title="PDF" style="width:100%;height:70vh;border:0"></iframe>` : '<p class="muted">This browser cannot preview HEIC photos. The file is saved; open it on an iPhone or Mac, or upload a JPG instead.</p>'}
+    <p class="muted">${esc(u.filename || '')} · uploaded by ${esc(u.uploaded_by_name || '?')} · ${esc(u.created_at)} UTC${u.notes ? ' · ' + esc(u.notes) : ''}</p>
+    <div class="actions">${META.user.role === 'admin' || u.uploaded_by === META.user.id ? '<button class="btn danger" type="button" id="delUp">Delete</button>' : ''}<div class="spacer"></div><button class="btn" value="cancel">Close</button></div>`;
+  $('#modal').showModal();
+  return new Promise(resolve => {
+    const d = $('#delUp');
+    if (d) confirmTap(d, async () => { await api('/api/uploads/' + id, { method: 'DELETE' }).catch(fail); $('#modal').close(); toast('Deleted'); resolve(true); });
+    $('#modal').addEventListener('close', () => resolve(false), { once: true });
+  });
+}
+async function thumbs(root, list, onChange) {
+  root.innerHTML = list.length ? list.map(u => `<button type="button" class="thumb" data-up="${u.id}" title="${esc(u.filename || '')}">
+      <span class="thumb-img" id="th${u.id}">${/^image/.test(u.mime) ? '' : esc((u.mime.split('/')[1] || 'file').toUpperCase())}</span>
+      <span class="thumb-cap">${esc(u.kind)} · ${esc(u.date)}${u.rider ? ' · ' + esc(u.rider) : ''}</span></button>`).join('') : '<p class="muted">No uploads yet.</p>';
+  root.querySelectorAll('[data-up]').forEach(b => b.onclick = async () => { if (await showUpload(+b.dataset.up)) onChange(); });
+  for (const u of list.filter(x => /^image\/(jpeg|png|webp|gif)/.test(x.mime)).slice(0, 24)) {
+    api('/api/uploads/' + u.id).then(full => { const el = $('#th' + u.id, root); if (el) el.style.backgroundImage = `url("${full.data}")`; }).catch(() => {});
+  }
+}
+async function uploadPanel(root, { title: t, kind, date, rider_id, run_id, filter }) {
+  if (!META.canUpload && !META.canSeeAllUploads) { root.remove(); return; }
+  const qs = new URLSearchParams(filter);
+  const list = await api('/api/uploads?' + qs);
+  root.innerHTML = `<h3>${esc(t)}</h3><div class="thumbs" id="tl"></div>
+    ${META.canUpload ? `<form class="toolbar" id="upF" style="margin-top:10px">
+      <label>Photo or PDF<input type="file" name="file" accept="image/*,application/pdf" required></label>
+      <label>Notes<input name="notes" placeholder="Optional"></label>
+      <button class="btn primary">Upload</button><span class="muted" id="upMsg"></span></form>` : ''}`;
+  const reload = () => uploadPanel(root, { title: t, kind, date, rider_id, run_id, filter }).catch(fail);
+  await thumbs($('#tl', root), list, reload);
+  const f = $('#upF', root);
+  if (f) f.onsubmit = async e => {
+    e.preventDefault();
+    const file = f.file.files[0]; if (!file) return;
+    $('#upMsg', root).textContent = 'Uploading…';
+    try {
+      const data = await readFileForUpload(file);
+      await api('/api/uploads', { method: 'POST', body: { kind, date, rider_id, run_id, filename: file.name, notes: f.notes.value, data } });
+      toast('Uploaded'); reload();
+    } catch (err) { $('#upMsg', root).textContent = err.message; }
+  };
+}
+async function viewUploads(v, from = shiftDate(today(), -6), to = today()) {
+  title('Sheet & Whiteboard Uploads');
+  const emps = await lookup('employees');
+  const riders = emps.filter(e => e.position === 'Rider' && e.status !== 'Resigned');
+  const list = await api(`/api/uploads?from=${from}&to=${to}`);
+  v.innerHTML = `${META.canUpload ? `<form class="card" id="bigUp" style="display:grid;gap:10px">
+      <h3>Upload today's paper sheet or the ice whiteboard</h3>
+      <div class="toolbar">
+        <label>What is it<select name="kind" id="upKind"><option>Delivery sheet</option><option>Ice whiteboard</option><option>Other</option></select></label>
+        <label>Date<input type="date" name="date" id="upDate" value="${today()}" required></label>
+        <label>Rider<select name="rider_id" id="upRider"><option value="">—</option>${riders.map(r => `<option value="${r.id}">${esc(r.label)}</option>`).join('')}</select></label>
+      </div>
+      <div class="toolbar">
+        <label>Photo or PDF (take a photo on your phone)<input type="file" name="file" id="upFile" accept="image/*,application/pdf" capture="environment" required></label>
+        <label>Notes<input name="notes" id="upNotes" placeholder="Optional"></label>
+        <button class="btn primary">Upload</button><span class="muted" id="upMsg"></span>
+      </div>
+      <p class="muted">Photos are shrunk before upload so they load fast on mobile data. Admin and the office can then type the sheet into the Daily Delivery Sheet.</p>
+    </form>` : ''}
+    <div class="card">${rangeBar(from, to)}</div>
+    <div class="card"><h3>${META.canSeeAllUploads ? 'All uploads' : 'My uploads'}</h3><div class="thumbs" id="tl"></div></div>`;
+  wireRange(v, (a, b) => viewUploads(v, a, b).catch(fail));
+  await thumbs($('#tl', v), list, () => viewUploads(v, from, to).catch(fail));
+  const f = $('#bigUp', v);
+  if (f) f.onsubmit = async e => {
+    e.preventDefault();
+    const file = f.file.files[0]; if (!file) return;
+    $('#upMsg', v).textContent = 'Uploading…';
+    try {
+      const data = await readFileForUpload(file);
+      let run_id = null;
+      if (f.kind.value === 'Delivery sheet' && f.rider_id.value && can('delivery_runs')) {
+        const runs = await api(`/api/e/delivery_runs?date=${f.date.value}&rider_id=${f.rider_id.value}`);
+        run_id = runs[0]?.id || null;
+      }
+      await api('/api/uploads', { method: 'POST', body: { kind: f.kind.value, date: f.date.value, rider_id: f.rider_id.value, run_id, filename: file.name, notes: f.notes.value, data } });
+      toast('Uploaded'); viewUploads(v, from, to).catch(fail);
+    } catch (err) { $('#upMsg', v).textContent = err.message; }
+  };
+}
+
+// ---------- HR: pay summary and loans ----------
+async function viewPay(v, from = shiftDate(today(), -14), to = today()) {
+  title('Pay Summary');
+  const p = await api(`/api/reports/pay-summary?from=${from}&to=${to}`);
+  const T = p.totals;
+  v.innerHTML = `<div class="card">${rangeBar(from, to)}</div>
+    <div class="grid">${stat('Gross pay', peso(T.gross))}${stat('Commission', peso(T.commission))}${stat('Incentives & other income', peso(T.incentives))}${stat('Loan deductions', peso(T.loan_deduction))}${stat('Net pay', peso(T.net))}</div>
+    <div class="card">${table([
+      { label: 'Employee', key: 'name' }, { label: 'Days', key: 'days', num: true }, { label: 'Daily rate', key: 'rate', num: true, get: r => peso(r.daily_rate) },
+      { label: 'Basic', key: 'basic', num: true, get: r => peso(r.basic) }, { label: 'Commission', key: 'commission', num: true, get: r => peso(r.commission) },
+      { label: 'Incentives / other', key: 'incentives', num: true, get: r => peso(r.incentives) }, { label: 'Gross', key: 'gross', num: true, get: r => peso(r.gross) },
+      { label: 'Loan deduction', key: 'loan_deduction', num: true, get: r => peso(r.loan_deduction) }, { label: 'Net', key: 'net', num: true, html: r => `<b>${peso(r.net)}</b>` },
+      { label: 'Loan balance left', key: 'loan_balance', num: true, html: r => r.loan_balance ? `<span class="warn">${peso(r.loan_balance)}</span>` : '' }],
+      p.rows, { foot: { name: 'Total', basic: peso(T.basic), commission: peso(T.commission), incentives: peso(T.incentives), gross: peso(T.gross), loan_deduction: peso(T.loan_deduction), net: peso(T.net) } })}
+      <p class="muted">Basic = days present (half day = 0.5) × daily rate from Employees. Commission = ₱ per unit from Products & Prices. Loan deduction = Loan Payments marked “Payroll deduction” in this period. Copy the figures into Payroll when you pay.</p></div>`;
+  wireRange(v, (a, b) => viewPay(v, a, b).catch(fail));
+}
+async function viewLoans(v) {
+  title('Loan Balances');
+  const r = await api('/api/reports/loans');
+  v.innerHTML = `<div class="grid">${stat('Outstanding loans & advances', peso(r.outstanding), r.outstanding ? 'warn' : '')}${stat('Active loans', r.rows.filter(x => x.status === 'Active').length)}</div>
+    <div class="card">${table([
+      { label: 'Released', key: 'date' }, { label: 'Employee', key: 'employee' }, { label: 'Type', key: 'type' }, { label: 'Purpose', key: 'purpose' },
+      { label: 'Amount', num: true, get: x => peso(x.amount) }, { label: 'Paid', num: true, get: x => peso(x.paid) },
+      { label: 'Balance', num: true, html: x => `<b class="${x.balance > 0 && x.status === 'Active' ? 'warn' : 'good'}">${peso(x.balance)}</b>` },
+      { label: 'Per payroll', num: true, get: x => x.deduction_per_payroll ? peso(x.deduction_per_payroll) : '' }, { label: 'Status', html: x => `<span class="pill">${esc(x.status)}</span>` }], r.rows)}
+      <p class="muted">Record each deduction or cash repayment in Loan Payments. Set a loan to Paid when the balance reaches zero.</p></div>`;
+}
+
 // ---------- HR: commissions ----------
 async function viewCommissions(v, from = shiftDate(today(), -6), to = today()) {
   title('Agent Commissions');
@@ -534,7 +685,7 @@ async function viewUsers(v) {
   title('Users & Access');
   const users = await api('/api/users');
   const D = META.departments;
-  v.innerHTML = `<div class="card"><div class="toolbar"><span class="muted">Admins see and change everything. Executives can read every department. Staff work in the departments ticked for them.</span><div class="spacer"></div><button class="btn primary" id="newU">+ New user</button></div></div>
+  v.innerHTML = `<div class="card"><div class="toolbar"><span class="muted">Admins see and change everything. Executives can read every department. Staff work in the departments ticked for them. Riders can upload their sheet and whiteboard photos and see their own uploads.</span><div class="spacer"></div><button class="btn primary" id="newU">+ New user</button></div></div>
     <div class="card">${table([{ label: 'Username', key: 'username' }, { label: 'Name', key: 'name' }, { label: 'Role', html: u => `<span class="pill">${esc(u.role)}</span>` },
       { label: 'Departments', get: u => u.departments.split(',').filter(Boolean).map(k => D.find(d => d.key === k)?.label || k).join(', ') }, { label: 'Active', get: u => u.active ? '✓' : '—' }], users, { onClick: true })}</div>`;
   const form = u => {
@@ -542,7 +693,7 @@ async function viewUsers(v) {
     $('#modalForm').innerHTML = `<h3>${u ? 'Edit user' : 'New user'}</h3><div class="form-grid">
       <label>Username<input name="username" value="${esc(u?.username)}" ${u ? 'disabled' : 'required'}></label>
       <label>Name<input name="name" value="${esc(u?.name)}"></label>
-      <label>Role<select name="role">${['staff', 'executive', 'admin'].map(r => `<option ${u?.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
+      <label>Role<select name="role">${['staff', 'rider', 'executive', 'admin'].map(r => `<option ${u?.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
       <label>${u ? 'Reset password (optional)' : 'Password (8+ characters)'}<input name="password" type="password" ${u ? '' : 'required minlength="8"'}></label>
       ${u ? `<label>Active<input type="checkbox" name="active" ${u.active ? 'checked' : ''}></label>` : ''}
       <div class="full"><span class="muted">Departments</span><div class="grid">${D.map(d => `<label style="display:flex;gap:6px;align-items:center;color:var(--ink)"><input type="checkbox" name="dept" value="${d.key}" ${mine.includes(d.key) ? 'checked' : ''}>${esc(d.label)}</label>`).join('')}</div></div>

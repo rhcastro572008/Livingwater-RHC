@@ -7,7 +7,7 @@ const db = require('./db');
 const { DEPARTMENTS, ENTITIES } = require('./schema');
 
 const app = express();
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '12mb' }));
 app.use(session({
   secret: process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex'),
   resave: false,
@@ -22,7 +22,6 @@ const EXTRA_READERS = {
   sales: ['accounting', 'marketing'],
   hr: ['accounting'],
   it: ['security'],
-  procurement: ['accounting'],
 };
 
 const depts = u => (u.departments || '').split(',').map(s => s.trim()).filter(Boolean);
@@ -30,6 +29,7 @@ const isAdmin = u => u.role === 'admin';
 function canRead(u, entKey) {
   const e = ENTITIES[entKey];
   if (!e) return false;
+  if (e.adminOnly) return isAdmin(u);
   if (isAdmin(u) || u.role === 'executive' || e.shared) return true;
   const mine = depts(u);
   return mine.includes(e.dept) || (EXTRA_READERS[e.dept] || []).some(d => mine.includes(d));
@@ -37,9 +37,12 @@ function canRead(u, entKey) {
 function canWrite(u, entKey, creating) {
   const e = ENTITIES[entKey];
   if (!e) return false;
+  if (e.adminOnly) return isAdmin(u);
   if (isAdmin(u) || depts(u).includes(e.dept)) return true;
   return !!(creating && e.anyoneCanCreate);
 }
+const canUpload = u => isAdmin(u) || u.role === 'rider' || depts(u).includes('production');
+const canSeeAllUploads = u => isAdmin(u) || u.role === 'executive' || ['production', 'accounting'].some(d => depts(u).includes(d));
 const canManageUsers = u => isAdmin(u) || depts(u).includes('security');
 const canSeeAudit = u => canManageUsers(u) || u.role === 'executive';
 
@@ -95,7 +98,7 @@ app.get('/api/meta', (req, res) => {
   for (const [k, e] of Object.entries(ENTITIES)) {
     entities[k] = { ...e, canRead: canRead(u, k), canWrite: canWrite(u, k, false), canCreate: canWrite(u, k, true) };
   }
-  res.json({ departments: DEPARTMENTS, entities, user: u, canManageUsers: canManageUsers(u), canSeeAudit: canSeeAudit(u) });
+  res.json({ departments: DEPARTMENTS, entities, user: u, canManageUsers: canManageUsers(u), canSeeAudit: canSeeAudit(u), canUpload: canUpload(u), canSeeAllUploads: canSeeAllUploads(u) });
 });
 
 // ---------- generic CRUD ----------
@@ -210,6 +213,8 @@ app.get('/api/lookup/:entity', entityParam, (req, res) => {
     rows = db.prepare(`SELECT r.id, r.date || ' · ' || COALESCE(e.nickname, e.name, '?') AS label FROM delivery_runs r LEFT JOIN employees e ON e.id = r.rider_id ORDER BY r.date DESC LIMIT 1000`).all();
   } else if (req.entKey === 'purchase_orders') {
     rows = db.prepare(`SELECT o.id, COALESCE(NULLIF(o.po_no,''), 'PO ' || o.id) || ' · ' || COALESCE(s.name, '?') || ' · ' || o.item AS label FROM purchase_orders o LEFT JOIN suppliers s ON s.id = o.supplier_id ORDER BY o.date DESC LIMIT 2000`).all();
+  } else if (req.entKey === 'employee_loans') {
+    rows = db.prepare(`SELECT l.id, COALESCE(NULLIF(e.nickname,''), e.name, '?') || ' · ' || l.type || ' ₱' || l.amount || ' · ' || l.date AS label FROM employee_loans l LEFT JOIN employees e ON e.id = l.employee_id ORDER BY l.date DESC LIMIT 2000`).all();
   } else if (req.entKey === 'customers') {
     rows = db.prepare(`SELECT id, name || CASE WHEN blk IS NOT NULL OR lot IS NOT NULL THEN ' (B' || COALESCE(blk,'-') || ' L' || COALESCE(lot,'-') || ')' ELSE '' END AS label, blk, lot FROM customers ORDER BY name`).all();
   } else if (req.entKey === 'employees') {
@@ -384,7 +389,6 @@ app.get('/api/reports/overview', (req, res) => {
   }
   if (canRead(u, 'purchase_orders')) {
     out.owedSuppliers = money(payables().reduce((a, r) => a + Math.max(0, r.balance), 0));
-    out.pendingRequests = db.prepare("SELECT COUNT(*) n FROM purchase_requests WHERE status = 'Requested'").get().n;
   }
   if (canRead(u, 'tickets')) out.openTickets = db.prepare("SELECT COUNT(*) n FROM tickets WHERE status != 'Done'").get().n;
   if (canRead(u, 'incidents')) out.openIncidents = db.prepare("SELECT COUNT(*) n FROM incidents WHERE status != 'Closed'").get().n;
@@ -392,6 +396,88 @@ app.get('/api/reports/overview', (req, res) => {
   if (canRead(u, 'goals')) out.goals = db.prepare("SELECT status, COUNT(*) n FROM goals GROUP BY status").all();
   if (canRead(u, 'assets')) out.serviceDue = db.prepare("SELECT COUNT(*) n FROM assets WHERE status != 'Retired' AND next_service IS NOT NULL AND next_service <= date('now', '+7 day')").get().n;
   res.json(out);
+});
+
+// ---------- uploads: photos/files of the paper delivery sheet and the ice whiteboard ----------
+const UPLOAD_KINDS = ['Delivery sheet', 'Ice whiteboard', 'Other'];
+const MAX_UPLOAD = 8 * 1024 * 1024;
+app.get('/api/uploads', (req, res) => {
+  const u = req.user;
+  if (!canUpload(u) && !canSeeAllUploads(u)) return res.status(403).json({ error: 'No access' });
+  const where = []; const args = [];
+  if (!canSeeAllUploads(u)) { where.push('up.uploaded_by = ?'); args.push(u.id); }
+  if (req.query.date) { where.push('up.date = ?'); args.push(req.query.date); }
+  if (req.query.from) { where.push('up.date >= ?'); args.push(req.query.from); }
+  if (req.query.to) { where.push('up.date <= ?'); args.push(req.query.to); }
+  if (req.query.kind) { where.push('up.kind = ?'); args.push(req.query.kind); }
+  if (req.query.run_id) { where.push('up.run_id = ?'); args.push(req.query.run_id); }
+  res.json(db.prepare(`SELECT up.id, up.kind, up.date, up.rider_id, up.run_id, up.filename, up.mime, up.size, up.notes, up.uploaded_by, up.uploaded_by_name, up.created_at,
+      COALESCE(e.nickname, e.name) rider FROM uploads up LEFT JOIN employees e ON e.id = up.rider_id
+      ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY up.date DESC, up.id DESC LIMIT 500`).all(...args));
+});
+app.get('/api/uploads/:id', (req, res) => {
+  const row = db.prepare('SELECT * FROM uploads WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Not found' });
+  if (!canSeeAllUploads(req.user) && row.uploaded_by !== req.user.id) return res.status(403).json({ error: 'No access' });
+  res.json(row);
+});
+app.post('/api/uploads', (req, res) => {
+  if (!canUpload(req.user)) return res.status(403).json({ error: 'Only riders and admins can upload' });
+  const { kind, date, rider_id, run_id, filename, data, notes } = req.body || {};
+  if (!UPLOAD_KINDS.includes(kind)) return res.status(400).json({ error: 'Choose what you are uploading' });
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return res.status(400).json({ error: 'Date is required' });
+  const m = /^data:(image\/(?:jpeg|png|webp|gif|heic|heif)|application\/pdf);base64,[A-Za-z0-9+/=]+$/.exec(data || '');
+  if (!m) return res.status(400).json({ error: 'Upload a photo (JPG, PNG, HEIC) or a PDF' });
+  const size = Math.floor((data.length - data.indexOf(',') - 1) * 3 / 4);
+  if (size > MAX_UPLOAD) return res.status(400).json({ error: 'File is larger than 8 MB' });
+  const info = db.prepare('INSERT INTO uploads (kind, date, rider_id, run_id, filename, mime, size, data, notes, uploaded_by, uploaded_by_name) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+    .run(kind, date, parseInt(rider_id, 10) || null, parseInt(run_id, 10) || null, String(filename || '').slice(0, 200), m[1], size, data, notes ? String(notes).slice(0, 1000) : null, req.user.id, req.user.name || req.user.username);
+  audit(req, 'upload', 'uploads', info.lastInsertRowid, { kind, date, filename, size });
+  res.json({ id: info.lastInsertRowid });
+});
+app.delete('/api/uploads/:id', (req, res) => {
+  const row = db.prepare('SELECT id, uploaded_by, kind, date, filename FROM uploads WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Not found' });
+  if (!isAdmin(req.user) && row.uploaded_by !== req.user.id) return res.status(403).json({ error: 'Only an admin or the uploader can delete this' });
+  db.prepare('DELETE FROM uploads WHERE id = ?').run(row.id);
+  audit(req, 'delete', 'uploads', row.id, row);
+  res.json({ ok: true });
+});
+
+// ---------- HR: loan balances and pay summary ----------
+const canSeeHrMoney = u => isAdmin(u) || u.role === 'executive' || ['hr', 'accounting'].some(d => depts(u).includes(d));
+function loanBalances() {
+  return db.prepare(`SELECT l.id, l.date, l.type, l.amount, l.deduction_per_payroll, l.status, l.purpose, l.employee_id, COALESCE(e.nickname, e.name) employee,
+      COALESCE((SELECT SUM(amount) FROM loan_payments WHERE loan_id = l.id), 0) paid
+    FROM employee_loans l LEFT JOIN employees e ON e.id = l.employee_id ORDER BY l.date DESC`).all()
+    .map(r => ({ ...r, paid: money(r.paid), balance: money(r.amount - r.paid) }));
+}
+app.get('/api/reports/loans', (req, res) => {
+  if (!canSeeHrMoney(req.user)) return res.status(403).json({ error: 'No access' });
+  const rows = loanBalances();
+  res.json({ rows, outstanding: money(rows.filter(r => r.status === 'Active').reduce((a, r) => a + Math.max(0, r.balance), 0)) });
+});
+// Pay summary for a period: attendance × daily rate + commission + incentives/other income − loan payments by payroll deduction.
+app.get('/api/reports/pay-summary', (req, res) => {
+  if (!canSeeHrMoney(req.user)) return res.status(403).json({ error: 'No access' });
+  const { from, to } = range(req);
+  const emps = db.prepare("SELECT id, COALESCE(NULLIF(nickname,''), name) name, position, daily_rate FROM employees WHERE status != 'Resigned' ORDER BY name").all();
+  const days = Object.fromEntries(db.prepare(`SELECT employee_id, SUM(CASE status WHEN 'Present' THEN 1 WHEN 'Half day' THEN 0.5 ELSE 0 END) d FROM attendance WHERE date BETWEEN ? AND ? GROUP BY employee_id`).all(from, to).map(r => [r.employee_id, r.d]));
+  const com = Object.fromEntries(db.prepare(`SELECT rider_id, SUM(c) c FROM (
+      SELECT r.rider_id, l.qty * COALESCE(p.commission, 0) c FROM delivery_lines l JOIN delivery_runs r ON r.id = l.run_id LEFT JOIN products p ON p.id = l.product_id WHERE r.date BETWEEN ? AND ?
+      UNION ALL SELECT o.rider_id, o.qty * COALESCE(p.commission, 0) FROM ice_orders o LEFT JOIN products p ON p.id = o.product_id WHERE o.date BETWEEN ? AND ? AND o.status != 'Cancelled'
+    ) WHERE rider_id IS NOT NULL GROUP BY rider_id`).all(from, to, from, to).map(r => [r.rider_id, r.c]));
+  const inc = Object.fromEntries(db.prepare('SELECT employee_id, SUM(amount) s FROM employee_income WHERE date BETWEEN ? AND ? GROUP BY employee_id').all(from, to).map(r => [r.employee_id, r.s]));
+  const ded = Object.fromEntries(db.prepare(`SELECT l.employee_id, SUM(p.amount) s FROM loan_payments p JOIN employee_loans l ON l.id = p.loan_id WHERE p.method = 'Payroll deduction' AND p.date BETWEEN ? AND ? GROUP BY l.employee_id`).all(from, to).map(r => [r.employee_id, r.s]));
+  const bal = {};
+  for (const l of loanBalances()) if (l.status === 'Active') bal[l.employee_id] = (bal[l.employee_id] || 0) + Math.max(0, l.balance);
+  const rows = emps.map(e => {
+    const d = days[e.id] || 0, basic = money(d * (e.daily_rate || 0)), commission = money(com[e.id] || 0), incentives = money(inc[e.id] || 0), loan = money(ded[e.id] || 0);
+    const gross = money(basic + commission + incentives);
+    return { employee_id: e.id, name: e.name, position: e.position, daily_rate: e.daily_rate || 0, days: d, basic, commission, incentives, gross, loan_deduction: loan, net: money(gross - loan), loan_balance: money(bal[e.id] || 0) };
+  }).filter(r => r.gross || r.loan_deduction || r.loan_balance || r.days);
+  const total = k => money(rows.reduce((a, r) => a + r[k], 0));
+  res.json({ from, to, rows, totals: { basic: total('basic'), commission: total('commission'), incentives: total('incentives'), gross: total('gross'), loan_deduction: total('loan_deduction'), net: total('net') } });
 });
 
 // ---------- users & audit (Security) ----------
@@ -403,7 +489,7 @@ app.post('/api/users', (req, res) => {
   if (!canManageUsers(req.user)) return res.status(403).json({ error: 'No access' });
   const { username, name, role, departments, password } = req.body || {};
   if (!username || !password || String(password).length < 8) return res.status(400).json({ error: 'Username and a password of 8+ characters are required' });
-  if (!['admin', 'executive', 'staff'].includes(role)) return res.status(400).json({ error: 'Invalid role' });
+  if (!['admin', 'executive', 'staff', 'rider'].includes(role)) return res.status(400).json({ error: 'Invalid role' });
   if (role === 'admin' && !isAdmin(req.user)) return res.status(403).json({ error: 'Only an admin can create admins' });
   try {
     const info = db.prepare('INSERT INTO users (username, password_hash, name, role, departments) VALUES (?,?,?,?,?)')
@@ -418,7 +504,7 @@ app.put('/api/users/:id', (req, res) => {
   if (!target) return res.status(404).json({ error: 'Not found' });
   if ((target.role === 'admin' || req.body.role === 'admin') && !isAdmin(req.user)) return res.status(403).json({ error: 'Only an admin can change admins' });
   const { name, role, departments, active, password } = req.body || {};
-  if (role && !['admin', 'executive', 'staff'].includes(role)) return res.status(400).json({ error: 'Invalid role' });
+  if (role && !['admin', 'executive', 'staff', 'rider'].includes(role)) return res.status(400).json({ error: 'Invalid role' });
   db.prepare('UPDATE users SET name = COALESCE(?, name), role = COALESCE(?, role), departments = COALESCE(?, departments), active = COALESCE(?, active) WHERE id = ?')
     .run(name ?? null, role ?? null, departments ?? null, active === undefined ? null : (active ? 1 : 0), target.id);
   if (password) {

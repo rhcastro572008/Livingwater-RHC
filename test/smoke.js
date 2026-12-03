@@ -41,8 +41,7 @@ function client() {
   assert.equal((await admin('/api/e/ice_orders', 'POST', { date: 'bad', qty: 1 })).status, 400);
   // procurement flow: request → PO → partial receive → payment → payable balance
   const sup = (await admin('/api/e/suppliers', 'POST', { name: 'AquaFilters Inc' })).data;
-  const prq = (await admin('/api/e/purchase_requests', 'POST', { date: '2026-12-02', requested_by: 'Mike', item: 'Sediment filter', qty: 10 })).data;
-  const po = (await admin('/api/e/purchase_orders', 'POST', { date: '2026-12-02', supplier_id: sup.id, request_id: prq.id, item: 'Sediment filter', qty: 10, unit_price: 150, status: 'Sent' })).data;
+  const po = (await admin('/api/e/purchase_orders', 'POST', { date: '2026-12-02', supplier_id: sup.id, item: 'Sediment filter', qty: 10, unit_price: 150, status: 'Sent' })).data;
   await admin('/api/e/receivings', 'POST', { date: '2026-12-03', po_id: po.id, qty_received: 6 });
   assert.equal((await admin(`/api/e/purchase_orders/${po.id}`)).data.status, 'Partly received');
   await admin('/api/e/supplier_payments', 'POST', { date: '2026-12-03', po_id: po.id, amount: 500 });
@@ -56,9 +55,30 @@ function client() {
   assert.equal((await prod('/api/e/payroll')).status, 403);
   assert.equal((await prod('/api/e/expenses', 'POST', { date: '2026-12-02', amount: 1 })).status, 403);
   assert.equal((await prod('/api/users')).status, 403);
-  assert.equal((await prod('/api/e/purchase_requests', 'POST', { date: '2026-12-03', requested_by: 'prod1', item: 'Caps', qty: 100 })).status, 200);
+  assert.equal((await prod('/api/e/suppliers')).status, 403);
+  // uploads: production staff and riders can upload; riders only see their own
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  assert.equal((await prod('/api/uploads', 'POST', { kind: 'Delivery sheet', date: '2026-12-02', run_id: run.id, filename: 'sheet.png', data: png })).status, 200);
+  assert.equal((await prod('/api/uploads', 'POST', { kind: 'Delivery sheet', date: '2026-12-02', data: 'data:text/html;base64,PGI+' })).status, 400);
+  await admin('/api/users', 'POST', { username: 'rider1', password: 'riderpass1', role: 'rider' });
+  const rider = client(); await rider('/api/login', 'POST', { username: 'rider1', password: 'riderpass1' });
+  assert.equal((await rider('/api/uploads', 'POST', { kind: 'Ice whiteboard', date: '2026-12-02', data: png })).status, 200);
+  assert.equal((await rider('/api/uploads')).data.length, 1);
+  assert.equal((await admin('/api/uploads')).data.length, 2);
+  assert.equal((await rider('/api/e/delivery_runs')).status, 403);
   assert.equal((await prod('/api/e/purchase_orders')).status, 403);
   assert.equal((await prod('/api/e/tickets', 'POST', { date: '2026-12-02', title: 'Freezer noisy' })).status, 200);
+  // HR: loans, incentives, pay summary
+  const emp = (await admin('/api/lookup/employees')).data.find(e => e.label === 'Ram');
+  await admin(`/api/e/employees/${emp.id}`, 'PUT', { daily_rate: 500 });
+  await admin('/api/e/attendance', 'POST', { date: '2026-12-02', employee_id: emp.id, status: 'Present' });
+  await admin('/api/e/attendance', 'POST', { date: '2026-12-03', employee_id: emp.id, status: 'Half day' });
+  const loan = (await admin('/api/e/employee_loans', 'POST', { date: '2026-12-01', employee_id: emp.id, amount: 3000, deduction_per_payroll: 500 })).data;
+  await admin('/api/e/loan_payments', 'POST', { date: '2026-12-03', loan_id: loan.id, amount: 500 });
+  await admin('/api/e/employee_income', 'POST', { date: '2026-12-02', employee_id: emp.id, type: 'Incentive', amount: 200 });
+  const paySum = (await admin('/api/reports/pay-summary?from=2026-12-01&to=2026-12-03')).data.rows.find(r => r.name === 'Ram');
+  assert.equal(paySum.basic, 750); assert.equal(paySum.incentives, 200); assert.equal(paySum.loan_deduction, 500); assert.equal(paySum.net, 450); assert.equal(paySum.loan_balance, 2500);
+  assert.equal((await prod('/api/reports/pay-summary')).status, 403);
   const audit = (await admin('/api/audit')).data;
   assert.ok(audit.some(a => a.action === 'create' && a.entity === 'delivery_lines'));
   console.log('All smoke checks passed');

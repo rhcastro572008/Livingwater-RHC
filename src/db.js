@@ -19,9 +19,20 @@ function migrate() {
       username TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
       name TEXT,
-      role TEXT NOT NULL DEFAULT 'staff',       -- admin | executive | staff
+      role TEXT NOT NULL DEFAULT 'staff',       -- admin | executive | staff | rider
       departments TEXT NOT NULL DEFAULT '',     -- comma list of department keys
       active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS uploads (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind TEXT NOT NULL,                       -- 'Delivery sheet' | 'Ice whiteboard' | 'Other'
+      date TEXT NOT NULL,
+      rider_id INTEGER, run_id INTEGER,
+      filename TEXT, mime TEXT, size INTEGER,
+      data TEXT NOT NULL,                       -- data: URL (images are shrunk in the browser first)
+      notes TEXT,
+      uploaded_by INTEGER, uploaded_by_name TEXT,
       created_at TEXT DEFAULT (datetime('now'))
     );
     CREATE TABLE IF NOT EXISTS audit_log (
